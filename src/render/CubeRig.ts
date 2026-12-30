@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { COLOR_META, CubeModel, DEFAULT_FACE_COLORS, FACE_NORMALS, MOVE_DEFS } from '../core/CubeModel.ts';
-import type { Axis, CubeColor, CubieType, FaceName, MoveToken } from '../core/CubeModel.ts';
+import { COLOR_META, CubeModel, DEFAULT_FACE_COLORS, FACE_NORMALS } from '../core/CubeModel.ts';
+import type { Axis, CubeColor, CubieType, FaceName } from '../core/CubeModel.ts';
+import { MULTI_MOVE_SPECS, MultiCubeModel, resolveSliceLayers } from '../core/MultiCubeModel.ts';
+import type { CubeOrder, MultiMoveToken } from '../core/MultiCubeModel.ts';
 
 export type FocusVisualLevel = 'spotlight' | 'subtle' | 'full';
 
@@ -21,13 +23,14 @@ export interface CubieVisual {
   tiles: TileVisual[];
   highlightWire: THREE.LineSegments;
   highlightMat: THREE.LineBasicMaterial;
+  /** Doubled symmetric integer coords: N=2 -> {-1,1}, N=3 -> {-2,0,2}, N=4 -> {-3,-1,1,3} */
   gx: number;
   gy: number;
   gz: number;
 }
 
 interface QueuedTurn {
-  token: MoveToken;
+  token: MultiMoveToken;
   axis: Axis;
   layers: number[];
   targetAngle: number;
@@ -36,11 +39,13 @@ interface QueuedTurn {
   onComplete?: () => void;
 }
 
-const STEP = 1.04;
+const TOTAL_CUBE_SPAN = 3.12;
 
 export class CubeRig {
   public readonly root = new THREE.Group();
   public cubies: CubieVisual[] = [];
+  public order: CubeOrder = 3;
+  private halfPitch = 0.52;
 
   private pivot = new THREE.Group();
   private coreGroup = new THREE.Group();
@@ -69,14 +74,13 @@ export class CubeRig {
   }
 
   private buildMagneticCore(): void {
-    // HDR emissive color (> 1.0) triggers selective UnrealBloomPass!
     const coreMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(0.5, 1.9, 2.6),
     });
-    this.coreSphere = new THREE.Mesh(new THREE.SphereGeometry(0.58, 24, 24), coreMat);
+    this.coreSphere = new THREE.Mesh(new THREE.SphereGeometry(0.55, 24, 24), coreMat);
     this.coreGroup.add(this.coreSphere);
 
-    const spokeGeo = new THREE.CylinderGeometry(0.11, 0.11, 2.08, 14);
+    const spokeGeo = new THREE.CylinderGeometry(0.1, 0.1, 2.04, 14);
     const spokeMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(0.25, 1.35, 2.1),
     });
@@ -87,14 +91,14 @@ export class CubeRig {
     sz.rotation.x = Math.PI / 2;
     this.coreGroup.add(sx, sy, sz);
 
-    this.coreLight = new THREE.PointLight(0x38bdf8, 2.4, 5.5);
+    this.coreLight = new THREE.PointLight(0x38bdf8, 2.4, 5.8);
     this.coreGroup.add(this.coreLight);
 
     this.root.add(this.coreGroup);
   }
 
-  /** Sync 3D cubies cleanly to match any logical CubeModel (e.g. reset, preset, or 54-sticker rescue) */
-  public rebuildFromModel(model: CubeModel): void {
+  /** Sync 3D cubies cleanly to match either a 3x3 CubeModel or an NxN MultiCubeModel (2x2 / 3x3 / 4x4) */
+  public rebuildFromModel(model: CubeModel | MultiCubeModel): void {
     this.queue = [];
     this.activeTurn = null;
     this.pivot.rotation.set(0, 0, 0);
@@ -105,11 +109,29 @@ export class CubeRig {
     }
     this.cubies = [];
 
-    const bodyGeo = new RoundedBoxGeometry(0.97, 0.97, 0.97, 4, 0.11);
-    const tileGeo = new RoundedBoxGeometry(0.79, 0.79, 0.045, 3, 0.06);
-    const wireGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.03, 1.03, 1.03));
+    const isMulti = model instanceof MultiCubeModel;
+    this.order = isMulti ? model.order : 3;
+
+    const pitch = TOTAL_CUBE_SPAN / this.order;
+    this.halfPitch = pitch / 2;
+
+    const bodySize = pitch * 0.935;
+    const bodyBevel = pitch * 0.105;
+    const tileSize = pitch * 0.765;
+    const tileDepth = pitch * 0.044;
+    const tileBevel = pitch * 0.055;
+    const tileOffset = bodySize * 0.493;
+    const wireSize = bodySize * 1.06;
+
+    const bodyGeo = new RoundedBoxGeometry(bodySize, bodySize, bodySize, 4, bodyBevel);
+    const tileGeo = new RoundedBoxGeometry(tileSize, tileSize, tileDepth, 3, tileBevel);
+    const wireGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(wireSize, wireSize, wireSize));
 
     for (const piece of model.pieces) {
+      const gx = isMulti ? piece.x : piece.x * 2;
+      const gy = isMulti ? piece.y : piece.y * 2;
+      const gz = isMulti ? piece.z : piece.z * 2;
+
       const group = new THREE.Group();
       group.userData.cubieId = piece.id;
 
@@ -142,8 +164,7 @@ export class CubeRig {
         tileMesh.userData.faceName = face;
 
         const [nx, ny, nz] = FACE_NORMALS[face];
-        const offset = 0.478;
-        tileMesh.position.set(nx * offset, ny * offset, nz * offset);
+        tileMesh.position.set(nx * tileOffset, ny * tileOffset, nz * tileOffset);
         if (nx !== 0) {
           tileMesh.rotation.y = nx * (Math.PI / 2);
         } else if (ny !== 0) {
@@ -156,7 +177,6 @@ export class CubeRig {
         tiles.push({ face, mesh: tileMesh, mat, baseColor });
       }
 
-      // HDR glowing wireframe for active target piece
       const highlightMat = new THREE.LineBasicMaterial({
         color: new THREE.Color(0.45, 2.0, 2.7),
         transparent: true,
@@ -166,7 +186,7 @@ export class CubeRig {
       highlightWire.visible = false;
       group.add(highlightWire);
 
-      group.position.set(piece.x * STEP, piece.y * STEP, piece.z * STEP);
+      group.position.set(gx * this.halfPitch, gy * this.halfPitch, gz * this.halfPitch);
       this.root.add(group);
 
       this.cubies.push({
@@ -178,11 +198,15 @@ export class CubeRig {
         tiles,
         highlightWire,
         highlightMat,
-        gx: piece.x,
-        gy: piece.y,
-        gz: piece.z,
+        gx,
+        gy,
+        gz,
       });
     }
+  }
+
+  public getHalfPitch(): number {
+    return this.halfPitch;
   }
 
   public setFocusFilter(
@@ -195,7 +219,6 @@ export class CubeRig {
     this.targetHighlightIds = new Set(targetHighlightIds);
   }
 
-  /** Set Stage 0 skeleton explode factor (0 = assembled, 1 = exploded) */
   public setExplodeAmount(amount: number): void {
     this.targetExplode = Math.max(0, Math.min(1, amount));
   }
@@ -226,23 +249,23 @@ export class CubeRig {
   }
 
   public enqueueMove(
-    token: MoveToken,
+    token: MultiMoveToken,
     opts: { durationMs?: number; onSnap?: () => void; onComplete?: () => void } = {}
   ): void {
-    const def = MOVE_DEFS[token];
-    const baseDur = opts.durationMs ?? (def.quarters === 2 ? 250 : 185);
+    const spec = MULTI_MOVE_SPECS[token];
+    const layers = resolveSliceLayers(this.order, spec.sliceKind);
+    const baseDur = opts.durationMs ?? (spec.quarters === 2 ? 250 : 185);
     this.queue.push({
       token,
-      axis: def.axis,
-      layers: def.layers,
-      targetAngle: def.dir * def.quarters * (Math.PI / 2),
+      axis: spec.axis,
+      layers,
+      targetAngle: spec.dir * spec.quarters * (Math.PI / 2),
       durationMs: baseDur,
       onSnap: opts.onSnap,
       onComplete: opts.onComplete,
     });
   }
 
-  /** MagLev spring-overshoot easing curve */
   private easeMagLev(t: number): number {
     const c1 = 1.28;
     const c3 = c1 + 1;
@@ -252,12 +275,15 @@ export class CubeRig {
   private startNextTurn(): void {
     if (this.activeTurn || this.queue.length === 0) return;
 
-    // Collapse explode immediately if player rotates layers
     if (this.targetExplode > 0 || this.currentExplode > 0.001) {
       this.targetExplode = 0;
       this.currentExplode = 0;
       for (const c of this.cubies) {
-        c.group.position.set(c.gx * STEP, c.gy * STEP, c.gz * STEP);
+        c.group.position.set(
+          c.gx * this.halfPitch,
+          c.gy * this.halfPitch,
+          c.gz * this.halfPitch
+        );
       }
     }
 
@@ -298,12 +324,15 @@ export class CubeRig {
       c.group.quaternion.premultiply(this.pivot.quaternion);
       this.root.add(c.group);
 
-      c.gx = Math.round(c.group.position.x / STEP);
-      c.gy = Math.round(c.group.position.y / STEP);
-      c.gz = Math.round(c.group.position.z / STEP);
-      c.group.position.set(c.gx * STEP, c.gy * STEP, c.gz * STEP);
+      c.gx = Math.round(c.group.position.x / this.halfPitch);
+      c.gy = Math.round(c.group.position.y / this.halfPitch);
+      c.gz = Math.round(c.group.position.z / this.halfPitch);
+      c.group.position.set(
+        c.gx * this.halfPitch,
+        c.gy * this.halfPitch,
+        c.gz * this.halfPitch
+      );
 
-      // Drift-free exact 90-degree orthogonal basis snap
       rotMat.makeRotationFromQuaternion(c.group.quaternion);
       rotMat.extractBasis(xAxis, yAxis, zAxis);
       xAxis.set(Math.round(xAxis.x), Math.round(xAxis.y), Math.round(xAxis.z));
@@ -320,7 +349,6 @@ export class CubeRig {
   }
 
   public update(dtSeconds: number, elapsedTime: number): void {
-    // 1. Core pulse & gap light intensity boost during 45-degree corner cutting!
     const turnOpenFactor = this.activeTurn
       ? Math.sin(Math.min(1, (this.activeTurn.elapsed * 1000) / this.activeTurn.durationMs) * Math.PI)
       : 0;
@@ -328,7 +356,6 @@ export class CubeRig {
     this.coreSphere.scale.setScalar(pulse);
     this.coreLight.intensity = 2.0 + turnOpenFactor * 3.2;
 
-    // 2. Victory zero-gravity levitation pulse
     if (this.victoryPulseTimer > 0) {
       this.victoryPulseTimer = Math.max(0, this.victoryPulseTimer - dtSeconds);
       const wave = Math.sin(this.victoryPulseTimer * Math.PI * 1.5);
@@ -337,7 +364,6 @@ export class CubeRig {
       this.root.position.y += (0 - this.root.position.y) * 0.15;
     }
 
-    // 3. Corner-cutting fast queue acceleration: if more moves are waiting in queue, speed up current move!
     this.startNextTurn();
     if (this.activeTurn) {
       const speedMult = this.queue.length > 0 ? 1.55 : 1.0;
@@ -351,7 +377,6 @@ export class CubeRig {
         this.activeTurn.onSnap?.();
       }
 
-      // Corner-cutting: if next move is queued and we passed 84%, snap immediately & start next move!
       if (t >= 1 || (this.queue.length > 0 && t >= 0.84)) {
         if (!this.activeTurn.snappedAudio) {
           this.activeTurn.snappedAudio = true;
@@ -362,17 +387,19 @@ export class CubeRig {
       }
     }
 
-    // 4. Stage 0 Explode smooth interpolation
     if (!this.activeTurn && Math.abs(this.currentExplode - this.targetExplode) > 0.001) {
       this.currentExplode += (this.targetExplode - this.currentExplode) * Math.min(1, dtSeconds * 9);
       for (const c of this.cubies) {
         const tier = c.type === 'corner' ? 0.78 : c.type === 'edge' ? 0.62 : 0.44;
         const mult = 1 + this.currentExplode * tier;
-        c.group.position.set(c.gx * STEP * mult, c.gy * STEP * mult, c.gz * STEP * mult);
+        c.group.position.set(
+          c.gx * this.halfPitch * mult,
+          c.gy * this.halfPitch * mult,
+          c.gz * this.halfPitch * mult
+        );
       }
     }
 
-    // 5. Smooth X-Ray Focus Dimming & Target Wireframe Glow
     const dimColor = new THREE.Color(0x1e293b);
     const lerpRate = Math.min(1, dtSeconds * 10);
 
@@ -402,8 +429,7 @@ export class CubeRig {
 
       if (isTarget) {
         c.highlightWire.visible = true;
-        const pulseOp = 0.68 + 0.32 * Math.sin(elapsedTime * 7);
-        c.highlightMat.opacity = pulseOp;
+        c.highlightMat.opacity = 0.68 + 0.32 * Math.sin(elapsedTime * 7);
       } else {
         c.highlightWire.visible = false;
       }

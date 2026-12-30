@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <title>棱镜魔方 PRISM CUBE · 3D 全息磁力魔方学院</title>
+    <title>棱镜魔方 PRISM CUBE · 2阶/3阶/4阶全息磁力魔方学院</title>
   </head>
   <body>
     <div id="app">
@@ -12,18 +12,26 @@
 
       <!-- Top Holographic Navigation Header -->
       <header class="topbar">
-        <div class="brand">
-          <span class="brand-icon">💠</span>
-          <div>
-            <div class="brand-title">棱镜魔方 · PRISM CUBE</div>
-            <div class="brand-sub">全息空间降噪 ×「上·勾·下·回」律动学院</div>
+        <div class="brand-and-order">
+          <div class="brand">
+            <span class="brand-icon">💠</span>
+            <div>
+              <div class="brand-title">棱镜魔方 · PRISM CUBE</div>
+              <div class="brand-sub">2阶极速 · 3阶律动 · 4阶降阶破咒</div>
+            </div>
+          </div>
+
+          <div class="order-switcher" id="orderSwitcher" title="切换魔方阶数（二阶 / 三阶 / 四阶）">
+            <button class="order-btn" data-cube-order="2">2阶 2×2</button>
+            <button class="order-btn active" data-cube-order="3">3阶 3×3</button>
+            <button class="order-btn" data-cube-order="4">4阶 4×4</button>
           </div>
         </div>
 
         <nav class="mode-nav" id="modeNav">
           <button class="nav-tab active" data-app-mode="academy">🎓 星轨学院 (闯关)</button>
-          <button class="nav-tab" data-app-mode="dojo">🎵 律动道场 (肌肉记忆)</button>
-          <button class="nav-tab" data-app-mode="companion">🔗 真魔方联动急救舱</button>
+          <button class="nav-tab" data-app-mode="dojo">🎵 律动道场 (连击)</button>
+          <button class="nav-tab" data-app-mode="companion">🔗 真魔方急救舱</button>
         </nav>
 
         <div class="top-tools">
@@ -31,24 +39,22 @@
             🔦 聚光降噪
           </button>
           <button class="tool-chip active" id="btnMirrorToggle" title="显示/隐藏左后底三面悬浮全息窥镜">
-            🪞 全息后视镜
+            🪞 后视镜
           </button>
           <button class="tool-chip" id="btnKeyMode" title="切换直觉字母键位与竞速盲打键位">
-            ⌨️ 键位：直觉(R/U/F)
+            ⌨️ 直觉键(R/U)
           </button>
           <button class="tool-chip active" id="btnAudioToggle" title="开关程序化磁吸咔哒声与四拍和弦">
-            🔊 磁吸和弦
+            🔊 和弦
           </button>
           <button class="tool-chip" id="btnResetCamera" title="回正黄金 35° 教学基准视角">
-            🧭 回正视角
+            🧭 回正
           </button>
         </div>
       </header>
 
       <!-- Left Mission / Mode Control Panel -->
-      <aside class="left-panel" id="leftPanel">
-        <!-- Populated dynamically by UI controller based on active mode -->
-      </aside>
+      <aside class="left-panel" id="leftPanel"></aside>
 
       <!-- Floating Top-Center Holographic Prompt & Shield Status Banner -->
       <div class="center-hud">
@@ -57,7 +63,7 @@
           <span id="frontAnchorText">当前正面锚点：绿色中心 · 黄金视角就绪</span>
         </div>
         <div class="shield-banner hidden" id="shieldBanner">
-          🛡️ 底层白十字保护盾：完好锁定
+          🛡️ 底层保护盾：完好锁定
         </div>
         <div class="deviation-alert hidden" id="deviationAlert">
           <span id="deviationText">⚠️ 刚才这步偏离了轨迹！跟随琥珀色光环退回正轨</span>
@@ -87,16 +93,32 @@
 
         <div class="tactile-pad" id="tactilePad">
           <div class="pad-group">
-            <span class="pad-caption">右手黄金工位</span>
+            <span class="pad-caption">右手工位</span>
             <div class="pad-row">
               <button class="pad-key primary-trigger" data-trigger-move="R">上 R</button>
               <button class="pad-key primary-trigger" data-trigger-move="U">勾 U</button>
               <button class="pad-key primary-trigger" data-trigger-move="R'">下 R'</button>
               <button class="pad-key primary-trigger" data-trigger-move="U'">回 U'</button>
+              <button class="pad-key" data-trigger-move="U2">顶半 U2</button>
             </div>
           </div>
+
+          <!-- 4x4 Dedicated Wide / Inner Slice Group (auto-shown when order === 4) -->
+          <div class="pad-group hidden" id="pad4x4Group">
+            <span class="pad-caption" style="color:#e879f9;">四阶宽/内层</span>
+            <div class="pad-row">
+              <button class="pad-key wide-key" data-trigger-move="Rw">双上 Rw</button>
+              <button class="pad-key wide-key" data-trigger-move="Rw'">双下 Rw'</button>
+              <button class="pad-key wide-key" data-trigger-move="Uw">双顶左 Uw</button>
+              <button class="pad-key wide-key" data-trigger-move="Uw'">双顶右 Uw'</button>
+              <button class="pad-key wide-key" data-trigger-move="Uw2">双顶半 Uw2</button>
+              <button class="pad-key wide-key" data-trigger-move="Lw">左双下 Lw</button>
+              <button class="pad-key wide-key" data-trigger-move="r2">内右半 r2</button>
+            </div>
+          </div>
+
           <div class="pad-group">
-            <span class="pad-caption">左手镜像 & 前底门</span>
+            <span class="pad-caption">左手 & 前底</span>
             <div class="pad-row">
               <button class="pad-key" data-trigger-move="L'">左上 L'</button>
               <button class="pad-key" data-trigger-move="L">左下 L</button>
@@ -106,23 +128,25 @@
               <button class="pad-key" data-trigger-move="D'">底左 D'</button>
             </div>
           </div>
+
           <div class="pad-group">
-            <span class="pad-caption">整颗换面</span>
+            <span class="pad-caption">换面</span>
             <div class="pad-row">
-              <button class="pad-key orient-key" data-trigger-move="y">左转换右面 y</button>
-              <button class="pad-key orient-key" data-trigger-move="y'">右转换左面 y'</button>
-              <button class="pad-key orient-key" data-trigger-move="z2">上下倒置 z2</button>
+              <button class="pad-key orient-key" data-trigger-move="y">左转 y</button>
+              <button class="pad-key orient-key" data-trigger-move="y'">右转 y'</button>
+              <button class="pad-key orient-key" data-trigger-move="x">上翻 x</button>
+              <button class="pad-key orient-key" data-trigger-move="z2">倒置 z2</button>
             </div>
           </div>
         </div>
       </footer>
 
-      <!-- Modal for 54-Sticker Real-Cube Net Cloner -->
+      <!-- Modal for 3x3 54-Sticker Real-Cube Net Cloner -->
       <div class="modal-backdrop hidden" id="netModal">
         <div class="modal-card">
           <div class="modal-header">
             <div>
-              <h2>🎨 真魔方 54 格展开图 1:1 克隆急救台</h2>
+              <h2>🎨 三阶真魔方 54 格展开图 1:1 克隆急救台</h2>
               <p>请将手里真魔方按【<strong>黄心朝上 · 白心朝下 · 绿心朝自己</strong>】拿稳（此时右心必为橙色、左心必为红色），点选下方色盘涂抹对应格：</p>
             </div>
             <button class="close-btn" id="btnCloseNetModal">✕</button>

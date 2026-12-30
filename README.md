@@ -1,8 +1,9 @@
 # 💠 棱镜魔方 · PRISM CUBE
 
-3D 全息磁力魔方交互教学与律动闯关游戏（Phase 1 MVP）。
+支持 **二阶（2×2×2）· 三阶（3×3×3）· 四阶（4×4×4）** 一键无缝切换的 3D 全息磁力魔方交互教学与律动闯关游戏。
 
 - **设计文档**：[DESIGN.md](./DESIGN.md)
+- **协作与提交规范**：[AGENTS.md](./AGENTS.md)
 - **技术栈**：`Vite + TypeScript + Three.js + WebAudio + WebBluetooth`
 
 ## 快速启动

@@ -3,13 +3,23 @@ import {
   COLOR_META,
   CubeModel,
   DEFAULT_FACE_COLORS,
-  MOVE_DEFS,
-  invertMove,
 } from './core/CubeModel.ts';
 import type { CubeColor, FaceName, FaceletMap, MoveToken } from './core/CubeModel.ts';
 import { getNextPedagogicalHint, solveWithPedagogy } from './core/HumanStepSolver.ts';
 import type { PedagogicalHint, TeachingGoal } from './core/HumanStepSolver.ts';
 import { evaluateStages, getFocusPieceIds } from './core/StageEvaluator.ts';
+import {
+  MULTI_MOVE_SPECS,
+  MultiCubeModel,
+  invertMultiMove,
+} from './core/MultiCubeModel.ts';
+import type { CubeOrder, MultiMoveToken } from './core/MultiCubeModel.ts';
+import {
+  evaluate2x2Stages,
+  getNext2x2PedagogicalHint,
+  solve2x2WithPedagogy,
+} from './core/Cube2x2Solver.ts';
+import type { Goal2x2 } from './core/Cube2x2Solver.ts';
 import { CubeRig } from './render/CubeRig.ts';
 import type { FocusVisualLevel } from './render/CubeRig.ts';
 import { HoloOverlays } from './render/HoloOverlays.ts';
@@ -20,14 +30,32 @@ import { SynthAudio } from './interaction/SynthAudio.ts';
 import { BluetoothCubeAdapter } from './companion/BluetoothCubeAdapter.ts';
 import type { BluetoothStatus } from './companion/BluetoothCubeAdapter.ts';
 import { PHASE1_LESSONS } from './pedagogy/CampaignCurriculum.ts';
-import type { LessonStep } from './pedagogy/CampaignCurriculum.ts';
-import { DOJO_DRILLS, REAL_CUBE_RESCUE_PRESETS } from './pedagogy/RhythmDojo.ts';
+import { REAL_CUBE_RESCUE_PRESETS } from './pedagogy/RhythmDojo.ts';
+import {
+  DOJO_DRILLS_BY_ORDER,
+  LESSONS_2X2,
+  LESSONS_4X4,
+  RESCUE_CARDS_2X2,
+  RESCUE_CARDS_4X4,
+} from './pedagogy/MultiOrderCurricula.ts';
+import type { MultiOrderLesson } from './pedagogy/MultiOrderCurricula.ts';
 
 type AppMode = 'academy' | 'dojo' | 'companion';
 type CompanionTab = 'presets' | 'net54' | 'bluetooth';
 
+interface UnifiedHint {
+  stageTag: string;
+  title: string;
+  detail: string;
+  moves: MultiMoveToken[];
+  targetPieceIds: string[];
+}
+
 class PrismCubeApp {
-  private cube = new CubeModel();
+  private order: CubeOrder = 3;
+  private cube3 = new CubeModel();
+  private multiCube = new MultiCubeModel(3);
+
   private sceneMgr: SceneManager;
   private rig: CubeRig;
   private holo: HoloOverlays;
@@ -35,24 +63,23 @@ class PrismCubeApp {
   private keyboard: KeyboardController;
   private btAdapter: BluetoothCubeAdapter;
 
-  // App state
   private appMode: AppMode = 'academy';
   private focusOverride: FocusVisualLevel | null = null;
 
-  // Academy Campaign State
-  private currentLessonIdx = 0;
+  // Per-order Academy Campaign Progress
+  private lessonIdxByOrder: Record<CubeOrder, number> = { 2: 0, 3: 0, 4: 0 };
   private completedLessonIds = new Set<string>();
   private anatomySubIdx = 0;
   private anatomyLastFeedback = '';
   private fixedSeqCursor = 0;
-  private activeSolverHint: PedagogicalHint | null = null;
-  private solverSubCursor = 0;
+  private activeHint: UnifiedHint | null = null;
+  private hintSubCursor = 0;
   private blindPeekActive = false;
-  private deviationUndoStack: MoveToken[] = [];
+  private deviationUndoStack: MultiMoveToken[] = [];
   private shieldWasIntact = true;
 
   // Rhythm Dojo State
-  private currentDrillIdx = 0;
+  private drillIdxByOrder: Record<CubeOrder, number> = { 2: 0, 3: 0, 4: 0 };
   private dojoCursor = 0;
   private dojoCombo = 0;
   private dojoMaxCombo = 0;
@@ -63,21 +90,22 @@ class PrismCubeApp {
 
   // Companion Rescue & Bluetooth State
   private companionTab: CompanionTab = 'presets';
-  private companionGoal: TeachingGoal = 'full_solve';
+  private companionGoal3x3: TeachingGoal = 'full_solve';
+  private companionGoal2x2: Goal2x2 = 'full_solve_2x2';
+  private fixedRescueMoves4x4: MultiMoveToken[] | null = null;
   private activeRescueTitle = '真魔方分步跟拧导航';
   private btStatus: BluetoothStatus = {
     supported: typeof navigator !== 'undefined' && 'bluetooth' in navigator,
     connected: false,
-    message: '未连接蓝牙智能魔方（点击下方按钮可扫描 Giiker / 小米 / GAN / 魔域智能魔方）',
+    message: '未连接蓝牙智能魔方（支持三阶 Giiker / 小米 / GAN / 魔域智能魔方体感直连）',
   };
-  private btRecentMoves: MoveToken[] = [];
+  private btRecentMoves: MultiMoveToken[] = [];
 
-  // 54-Sticker Paint State
+  // 3x3 54-Sticker Paint State
   private netDraft: FaceletMap = new CubeModel().toFacelets();
   private selectedPaintColor: CubeColor = 'W';
 
-  // Hover preview state
-  private hoverPreviewToken: MoveToken | null = null;
+  private hoverPreviewToken: MultiMoveToken | null = null;
 
   constructor() {
     const viewport = document.getElementById('viewport')!;
@@ -96,7 +124,8 @@ class PrismCubeApp {
     this.keyboard = new KeyboardController((tok) => this.handleUserMove(tok));
     this.btAdapter = new BluetoothCubeAdapter(
       (tok) => {
-        this.btRecentMoves = [tok, ...this.btRecentMoves].slice(0, 10);
+        if (this.order !== 3) this.switchCubeOrder(3);
+        this.btRecentMoves = [tok as MultiMoveToken, ...this.btRecentMoves].slice(0, 10);
         this.handleUserMove(tok);
         if (this.appMode === 'companion' && this.companionTab === 'bluetooth') {
           this.renderLeftPanel();
@@ -111,7 +140,7 @@ class PrismCubeApp {
     );
 
     this.bindGlobalUI();
-    this.loadLesson(0);
+    this.loadCurrentOrderLesson(0);
 
     let prevNow = performance.now();
     const tick = (now: number) => {
@@ -127,17 +156,28 @@ class PrismCubeApp {
     requestAnimationFrame(tick);
   }
 
+  private get activeCubeModel(): CubeModel | MultiCubeModel {
+    return this.order === 3 ? this.cube3 : this.multiCube;
+  }
+
   // ==========================================================================
-  // UI Event Bindings
+  // Order Switcher & Global UI Bindings
   // ==========================================================================
 
   private bindGlobalUI(): void {
+    // Order Switcher (2x2 / 3x3 / 4x4)
+    document.getElementById('orderSwitcher')!.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest('[data-cube-order]') as HTMLElement | null;
+      if (!btn) return;
+      const nextOrder = Number(btn.dataset.cubeOrder) as CubeOrder;
+      this.switchCubeOrder(nextOrder);
+    });
+
     // Mode Navigation
     document.getElementById('modeNav')!.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest('[data-app-mode]') as HTMLElement | null;
       if (!btn) return;
-      const mode = btn.dataset.appMode as AppMode;
-      this.switchAppMode(mode);
+      this.switchAppMode(btn.dataset.appMode as AppMode);
     });
 
     // Top Tools
@@ -147,10 +187,10 @@ class PrismCubeApp {
       const curIdx = order.indexOf(this.focusOverride);
       this.focusOverride = order[(curIdx + 1) % order.length];
       const labels: Record<string, string> = {
-        auto: '🔦 聚光：随关卡自动',
+        auto: '🔦 聚光：随关卡',
         spotlight: '🔦 聚光：强降噪',
-        subtle: '✨ 聚光：微光描边',
-        full: '🌟 聚光：100%全彩',
+        subtle: '✨ 聚光：微描边',
+        full: '🌟 聚光：全彩',
       };
       btnFocus.textContent = labels[this.focusOverride ?? 'auto'];
       this.refreshVisualGuides();
@@ -168,22 +208,21 @@ class PrismCubeApp {
       this.keyboard.mode = this.keyboard.mode === 'intuitive' ? 'speedcube' : 'intuitive';
       btnKeyMode.textContent =
         this.keyboard.mode === 'intuitive'
-          ? '⌨️ 键位：直觉(R/U/F)'
-          : '⌨️ 键位：竞速(I/K/J/F)';
+          ? '⌨️ 直觉键(R/U)'
+          : '⌨️ 竞速键(I/K/J/F)';
     });
 
     const btnAudio = document.getElementById('btnAudioToggle')!;
     btnAudio.addEventListener('click', () => {
       this.audio.enabled = !this.audio.enabled;
       btnAudio.classList.toggle('active', this.audio.enabled);
-      btnAudio.textContent = this.audio.enabled ? '🔊 磁吸和弦' : '🔇 静音';
+      btnAudio.textContent = this.audio.enabled ? '🔊 和弦' : '🔇 静音';
     });
 
     document.getElementById('btnResetCamera')!.addEventListener('click', () => {
       this.sceneMgr.resetView();
     });
 
-    // Deviation Quick Undo
     document.getElementById('btnQuickUndo')!.addEventListener('click', () => {
       if (this.deviationUndoStack.length > 0) {
         const undoMove = this.deviationUndoStack[this.deviationUndoStack.length - 1];
@@ -191,22 +230,21 @@ class PrismCubeApp {
       }
     });
 
-    // Dock Auto-Demo & Peek Hint
     document.getElementById('btnAutoStep')!.addEventListener('click', () => {
       this.autoDemonstrateNextMove();
     });
 
     document.getElementById('btnPeekHint')!.addEventListener('click', () => {
       this.blindPeekActive = true;
-      this.recomputeSolverHint();
+      this.recomputeActiveHint();
       this.refreshVisualGuides();
       this.renderLeftPanel();
     });
 
-    // Bottom Tactile Move Pad (Click + Hover 3D Holo Ribbon Preview!)
+    // Bottom Tactile Move Pad
     document.querySelectorAll('[data-trigger-move]').forEach((el) => {
       const btn = el as HTMLButtonElement;
-      const tok = btn.dataset.triggerMove as MoveToken;
+      const tok = btn.dataset.triggerMove as MultiMoveToken;
       btn.addEventListener('click', () => this.handleUserMove(tok));
       btn.addEventListener('pointerenter', () => {
         this.hoverPreviewToken = tok;
@@ -224,22 +262,22 @@ class PrismCubeApp {
     document.getElementById('btnToastNext')!.addEventListener('click', () => {
       document.getElementById('victoryToast')!.classList.add('hidden');
       if (this.appMode === 'academy') {
-        const nextIdx = Math.min(PHASE1_LESSONS.length - 1, this.currentLessonIdx + 1);
-        this.loadLesson(nextIdx);
+        const total = this.getLessonsCountForOrder(this.order);
+        const cur = this.lessonIdxByOrder[this.order];
+        this.loadCurrentOrderLesson(Math.min(total - 1, cur + 1));
       }
     });
 
-    // 54-Sticker Net Modal bindings
+    // 3x3 54-Sticker Net Modal bindings
     document.getElementById('btnCloseNetModal')!.addEventListener('click', () => {
       document.getElementById('netModal')!.classList.add('hidden');
     });
     document.getElementById('btnNetFromCurrent')!.addEventListener('click', () => {
-      this.netDraft = this.cube.toFacelets();
+      this.netDraft = this.cube3.toFacelets();
       this.renderNetModalContents();
     });
     document.getElementById('btnNetResetSolved')!.addEventListener('click', () => {
-      const clean = new CubeModel();
-      this.netDraft = clean.toFacelets();
+      this.netDraft = new CubeModel().toFacelets();
       this.renderNetModalContents();
     });
     document.getElementById('btnNetApplyClone')!.addEventListener('click', () => {
@@ -255,15 +293,41 @@ class PrismCubeApp {
       box.textContent = '✅ 校验通过！已克隆至 3D 全息魔方！';
       document.getElementById('netModal')!.classList.add('hidden');
 
-      this.cube = res.cube;
-      this.rig.rebuildFromModel(this.cube);
+      if (this.order !== 3) this.switchCubeOrder(3);
+      this.cube3 = res.cube;
+      this.rig.rebuildFromModel(this.cube3);
       this.deviationUndoStack = [];
-      this.companionGoal = 'full_solve';
-      this.activeRescueTitle = '真魔方 1:1 克隆 · 全程手把手复原导航';
-      this.recomputeSolverHint();
+      this.companionGoal3x3 = 'full_solve';
+      this.activeRescueTitle = '三阶真魔方 1:1 克隆 · 全程手把手复原导航';
+      this.recomputeActiveHint();
       this.refreshVisualGuides();
       this.renderLeftPanel();
     });
+  }
+
+  private switchCubeOrder(nextOrder: CubeOrder): void {
+    this.order = nextOrder;
+    document.querySelectorAll('#orderSwitcher .order-btn').forEach((b) => {
+      b.classList.toggle('active', Number((b as HTMLElement).dataset.cubeOrder) === nextOrder);
+    });
+    document.getElementById('pad4x4Group')!.classList.toggle('hidden', nextOrder !== 4);
+    document.getElementById('victoryToast')!.classList.add('hidden');
+    this.deviationUndoStack = [];
+
+    if (nextOrder !== 3) {
+      this.multiCube = new MultiCubeModel(nextOrder);
+      if (this.companionTab !== 'presets') {
+        this.companionTab = 'presets';
+      }
+    }
+
+    if (this.appMode === 'academy') {
+      this.loadCurrentOrderLesson(this.lessonIdxByOrder[nextOrder]);
+    } else if (this.appMode === 'dojo') {
+      this.startDojoDrill(this.drillIdxByOrder[nextOrder]);
+    } else {
+      this.loadRescuePreset(0);
+    }
   }
 
   private switchAppMode(mode: AppMode): void {
@@ -275,66 +339,64 @@ class PrismCubeApp {
     this.deviationUndoStack = [];
 
     if (mode === 'academy') {
-      this.loadLesson(this.currentLessonIdx);
+      this.loadCurrentOrderLesson(this.lessonIdxByOrder[this.order]);
     } else if (mode === 'dojo') {
-      this.startDojoDrill(this.currentDrillIdx);
+      this.startDojoDrill(this.drillIdxByOrder[this.order]);
     } else {
-      // Companion rescue default
       this.loadRescuePreset(0);
     }
   }
 
-  // ==========================================================================
-  // Academy Lesson Lifecycle
-  // ==========================================================================
-
-  private get currentLesson(): LessonStep {
-    return PHASE1_LESSONS[this.currentLessonIdx];
+  private getLessonsCountForOrder(order: CubeOrder): number {
+    if (order === 2) return LESSONS_2X2.length;
+    if (order === 4) return LESSONS_4X4.length;
+    return PHASE1_LESSONS.length;
   }
 
-  private loadLesson(index: number): void {
-    this.currentLessonIdx = index;
-    const lesson = this.currentLesson;
+  private get currentMultiLesson(): MultiOrderLesson | null {
+    if (this.order === 2) return LESSONS_2X2[this.lessonIdxByOrder[2]];
+    if (this.order === 4) return LESSONS_4X4[this.lessonIdxByOrder[4]];
+    return null;
+  }
 
+  // ==========================================================================
+  // Lesson / Dojo / Rescue Loaders
+  // ==========================================================================
+
+  private loadCurrentOrderLesson(index: number): void {
+    this.lessonIdxByOrder[this.order] = index;
     this.anatomySubIdx = 0;
     this.anatomyLastFeedback = '';
     this.fixedSeqCursor = 0;
-    this.solverSubCursor = 0;
+    this.hintSubCursor = 0;
     this.blindPeekActive = false;
     this.deviationUndoStack = [];
+    this.fixedRescueMoves4x4 = null;
     document.getElementById('victoryToast')!.classList.add('hidden');
 
-    lesson.setupCube(this.cube);
-    this.rig.rebuildFromModel(this.cube);
-    this.rig.setExplodeAmount(lesson.initialExplode ?? 0);
-    this.shieldWasIntact = evaluateStages(this.cube).isWhiteCrossSolved;
+    if (this.order === 3) {
+      const lesson = PHASE1_LESSONS[index];
+      lesson.setupCube(this.cube3);
+      this.rig.rebuildFromModel(this.cube3);
+      this.rig.setExplodeAmount(lesson.initialExplode ?? 0);
+      this.shieldWasIntact = evaluateStages(this.cube3).isWhiteCrossSolved;
+    } else {
+      this.multiCube = new MultiCubeModel(this.order);
+      const mLesson = this.currentMultiLesson!;
+      mLesson.setupCube(this.multiCube);
+      this.rig.rebuildFromModel(this.multiCube);
+      this.rig.setExplodeAmount(0);
+      this.shieldWasIntact = this.checkCurrentProtectionIntact();
+    }
 
-    this.recomputeSolverHint();
+    this.recomputeActiveHint();
     this.refreshVisualGuides();
     this.updateDockRhythmBar();
     this.renderLeftPanel();
   }
 
-  private recomputeSolverHint(): void {
-    this.activeSolverHint = null;
-    this.solverSubCursor = 0;
-
-    if (this.appMode === 'academy') {
-      const lesson = this.currentLesson;
-      if (lesson.kind === 'solver_guided' || (lesson.kind === 'blind_boss' && this.blindPeekActive)) {
-        this.activeSolverHint = getNextPedagogicalHint(this.cube, lesson.solverGoal ?? 'first_layer');
-      }
-    } else if (this.appMode === 'companion') {
-      this.activeSolverHint = getNextPedagogicalHint(this.cube, this.companionGoal);
-    }
-  }
-
-  // ==========================================================================
-  // Rhythm Dojo Lifecycle
-  // ==========================================================================
-
   private startDojoDrill(drillIdx: number): void {
-    this.currentDrillIdx = drillIdx;
+    this.drillIdxByOrder[this.order] = drillIdx;
     this.dojoCursor = 0;
     this.dojoCombo = 0;
     this.dojoMaxCombo = 0;
@@ -344,8 +406,13 @@ class PrismCubeApp {
     this.dojoFinishedGrade = '';
     this.deviationUndoStack = [];
 
-    this.cube.reset();
-    this.rig.rebuildFromModel(this.cube);
+    if (this.order === 3) {
+      this.cube3.reset();
+      this.rig.rebuildFromModel(this.cube3);
+    } else {
+      this.multiCube = new MultiCubeModel(this.order);
+      this.rig.rebuildFromModel(this.multiCube);
+    }
     this.rig.setExplodeAmount(0);
     this.shieldWasIntact = true;
 
@@ -354,84 +421,192 @@ class PrismCubeApp {
     this.renderLeftPanel();
   }
 
-  // ==========================================================================
-  // Companion Rescue Lifecycle
-  // ==========================================================================
-
   private loadRescuePreset(presetIdx: number): void {
-    const preset = REAL_CUBE_RESCUE_PRESETS[presetIdx];
-    this.cube.reset();
-    this.cube.applyFormula(preset.setupFormula);
-    this.rig.rebuildFromModel(this.cube);
-    this.rig.setExplodeAmount(0);
-
     this.deviationUndoStack = [];
-    this.companionGoal = preset.goal;
-    this.activeRescueTitle = preset.title;
-    this.recomputeSolverHint();
+    this.fixedRescueMoves4x4 = null;
+    this.hintSubCursor = 0;
+
+    if (this.order === 3) {
+      const preset = REAL_CUBE_RESCUE_PRESETS[presetIdx] ?? REAL_CUBE_RESCUE_PRESETS[0];
+      this.cube3.reset();
+      this.cube3.applyFormula(preset.setupFormula);
+      this.rig.rebuildFromModel(this.cube3);
+      this.companionGoal3x3 = preset.goal;
+      this.activeRescueTitle = preset.title;
+    } else if (this.order === 2) {
+      const preset = RESCUE_CARDS_2X2[presetIdx] ?? RESCUE_CARDS_2X2[0];
+      this.multiCube = new MultiCubeModel(2);
+      this.multiCube.applyFormula(preset.setupFormula);
+      this.rig.rebuildFromModel(this.multiCube);
+      this.companionGoal2x2 = 'full_solve_2x2';
+      this.activeRescueTitle = preset.title;
+    } else {
+      const preset = RESCUE_CARDS_4X4[presetIdx] ?? RESCUE_CARDS_4X4[0];
+      this.multiCube = new MultiCubeModel(4);
+      this.multiCube.applyFormula(preset.setupFormula);
+      this.rig.rebuildFromModel(this.multiCube);
+      this.fixedRescueMoves4x4 = preset.rescueMoves ? preset.rescueMoves.slice() : null;
+      this.activeRescueTitle = preset.title;
+    }
+
+    this.rig.setExplodeAmount(0);
+    this.recomputeActiveHint();
     this.refreshVisualGuides();
     this.updateDockRhythmBar();
     this.renderLeftPanel();
   }
 
+  private recomputeActiveHint(): void {
+    this.activeHint = null;
+    this.hintSubCursor = 0;
+
+    if (this.order === 3) {
+      if (this.appMode === 'academy') {
+        const lesson = PHASE1_LESSONS[this.lessonIdxByOrder[3]];
+        if (lesson.kind === 'solver_guided' || (lesson.kind === 'blind_boss' && this.blindPeekActive)) {
+          const h: PedagogicalHint | null = getNextPedagogicalHint(
+            this.cube3,
+            lesson.solverGoal ?? 'first_layer'
+          );
+          if (h) this.activeHint = { ...h, moves: h.moves as MultiMoveToken[] };
+        }
+      } else if (this.appMode === 'companion') {
+        const h = getNextPedagogicalHint(this.cube3, this.companionGoal3x3);
+        if (h) this.activeHint = { ...h, moves: h.moves as MultiMoveToken[] };
+      }
+      return;
+    }
+
+    if (this.order === 2) {
+      if (this.appMode === 'academy') {
+        const mLesson = this.currentMultiLesson!;
+        if (mLesson.kind === 'solver_2x2' || (mLesson.kind === 'blind_2x2' && this.blindPeekActive)) {
+          this.activeHint = getNext2x2PedagogicalHint(
+            this.multiCube,
+            mLesson.goal2x2 ?? 'full_solve_2x2'
+          );
+        }
+      } else if (this.appMode === 'companion') {
+        this.activeHint = getNext2x2PedagogicalHint(this.multiCube, this.companionGoal2x2);
+      }
+      return;
+    }
+
+    // Order 4 companion fixed rescue guidance
+    if (this.order === 4 && this.appMode === 'companion' && this.fixedRescueMoves4x4) {
+      this.activeHint = {
+        stageTag: '4阶降阶/破咒专向急救',
+        title: this.activeRescueTitle,
+        detail: '跟随全息双层/内层流光轨道逐步执行即可解开当前四阶死胡同！',
+        moves: this.fixedRescueMoves4x4,
+        targetPieceIds: [],
+      };
+    }
+  }
+
   // ==========================================================================
-  // Move Execution, Bullet-Time Deviation Guard & Completion Check
+  // Move Execution, Deviation Guard & Completion
   // ==========================================================================
 
-  private getExpectedNextMove(): MoveToken | null {
+  private getExpectedNextMove(): MultiMoveToken | null {
     if (this.deviationUndoStack.length > 0) {
       return this.deviationUndoStack[this.deviationUndoStack.length - 1];
     }
 
     if (this.appMode === 'academy') {
-      const lesson = this.currentLesson;
-      if (lesson.kind === 'fixed_sequence' && lesson.fixedMoves) {
-        return lesson.fixedMoves[this.fixedSeqCursor] ?? null;
+      if (this.order === 3) {
+        const lesson = PHASE1_LESSONS[this.lessonIdxByOrder[3]];
+        if (lesson.kind === 'fixed_sequence' && lesson.fixedMoves) {
+          return (lesson.fixedMoves[this.fixedSeqCursor] as MultiMoveToken) ?? null;
+        }
+        if (
+          (lesson.kind === 'solver_guided' || (lesson.kind === 'blind_boss' && this.blindPeekActive)) &&
+          this.activeHint
+        ) {
+          return this.activeHint.moves[this.hintSubCursor] ?? null;
+        }
+        return null;
       }
-      if (lesson.kind === 'solver_guided' && this.activeSolverHint) {
-        return this.activeSolverHint.moves[this.solverSubCursor] ?? null;
+
+      const mLesson = this.currentMultiLesson!;
+      if (mLesson.kind === 'fixed_sequence' && mLesson.fixedMoves) {
+        return mLesson.fixedMoves[this.fixedSeqCursor] ?? null;
       }
-      if (lesson.kind === 'blind_boss' && this.blindPeekActive && this.activeSolverHint) {
-        return this.activeSolverHint.moves[this.solverSubCursor] ?? null;
+      if (
+        (mLesson.kind === 'solver_2x2' || (mLesson.kind === 'blind_2x2' && this.blindPeekActive)) &&
+        this.activeHint
+      ) {
+        return this.activeHint.moves[this.hintSubCursor] ?? null;
       }
       return null;
     }
 
     if (this.appMode === 'dojo') {
-      const drill = DOJO_DRILLS[this.currentDrillIdx];
+      const drill = DOJO_DRILLS_BY_ORDER[this.order][this.drillIdxByOrder[this.order]];
       const totalBeats = drill.cycleMoves.length * drill.totalCycles;
       if (this.dojoCursor >= totalBeats) return null;
       return drill.cycleMoves[this.dojoCursor % drill.cycleMoves.length];
     }
 
-    if (this.appMode === 'companion' && this.activeSolverHint) {
-      return this.activeSolverHint.moves[this.solverSubCursor] ?? null;
+    if (this.appMode === 'companion' && this.activeHint) {
+      return this.activeHint.moves[this.hintSubCursor] ?? null;
     }
 
     return null;
   }
 
-  private handleUserMove(token: MoveToken): void {
-    // Determine beat index for harmonic synth chord (0..3 for 上勾下回!)
-    let beatIndex = -1;
-    const triggerBeatLookup: Partial<Record<MoveToken, number>> = {
+  private isBlindFreeMode(): boolean {
+    if (this.appMode === 'academy') {
+      if (this.order === 3) return PHASE1_LESSONS[this.lessonIdxByOrder[3]].kind === 'blind_boss';
+      const ml = this.currentMultiLesson;
+      return ml?.kind === 'blind_2x2' || ml?.kind === 'free_4x4_check';
+    }
+    if (this.appMode === 'companion' && this.order === 4 && !this.fixedRescueMoves4x4) {
+      return true; // 4x4 free scramble sandbox!
+    }
+    return false;
+  }
+
+  private handleUserMove(token: MultiMoveToken): void {
+    // Filter out 4x4-only inner/wide moves when on 2x2 or 3x3
+    const spec = MULTI_MOVE_SPECS[token];
+    if (!spec) return;
+    if (
+      this.order === 3 &&
+      (spec.sliceKind === 'inner_pos' ||
+        spec.sliceKind === 'inner_neg' ||
+        spec.sliceKind === 'wide_pos' ||
+        spec.sliceKind === 'wide_neg')
+    ) {
+      return;
+    }
+
+    const triggerBeatLookup: Partial<Record<MultiMoveToken, number>> = {
       R: 0,
+      Rw: 0,
+      r2: 0,
       U: 1,
+      U2: 1,
+      Uw: 1,
+      Uw2: 1,
       "R'": 2,
+      "Rw'": 2,
       "U'": 3,
+      "Uw'": 3,
       "L'": 0,
       L: 2,
     };
-    if (token in triggerBeatLookup) {
-      beatIndex = triggerBeatLookup[token]!;
-    }
+    const beatIndex = token in triggerBeatLookup ? triggerBeatLookup[token]! : -1;
 
     const expected = this.getExpectedNextMove();
 
-    // Apply move to logical CubeModel immediately (State !== Mesh golden rule)
-    this.cube.applyMove(token);
+    // Update Logical Model immediately
+    if (this.order === 3) {
+      this.cube3.applyMove(token as MoveToken);
+    } else {
+      this.multiCube.applyMove(token);
+    }
 
-    // Check deviation / progress BEFORE rendering UI
     let isDeviation = false;
 
     if (this.deviationUndoStack.length > 0) {
@@ -439,40 +614,29 @@ class PrismCubeApp {
       if (token === wantUndo) {
         this.deviationUndoStack.pop();
       } else {
-        // User deviated deeper; push inverse onto undo stack (cap at 4; beyond that recalculate dynamically!)
-        this.deviationUndoStack.push(invertMove(token));
+        this.deviationUndoStack.push(invertMultiMove(token));
         isDeviation = true;
-        if (this.deviationUndoStack.length > 3 && this.appMode !== 'dojo') {
-          // Smart Self-Healing: recalculate human pedagogy route directly from new cube state!
+        if (this.deviationUndoStack.length > 3 && this.appMode !== 'dojo' && this.order !== 4) {
           this.deviationUndoStack = [];
-          this.recomputeSolverHint();
+          this.recomputeActiveHint();
         }
       }
     } else if (expected) {
       if (token === expected) {
         this.advanceGuidedProgress();
-      } else if (this.appMode === 'academy' && this.currentLesson.kind === 'blind_boss') {
-        // In blind boss, player is free to solve their own way! Clear temporary peek
+      } else if (this.isBlindFreeMode()) {
         this.blindPeekActive = false;
-        this.activeSolverHint = null;
-      } else if (this.appMode === 'companion') {
-        // In real-cube companion, if user turned a different move, either offer 1-step undo OR recalculate!
-        this.deviationUndoStack.push(invertMove(token));
-        isDeviation = true;
+        this.activeHint = null;
       } else {
-        // Guided lesson or Rhythm Dojo mistake -> push Bullet-Time Amber Undo!
-        this.deviationUndoStack.push(invertMove(token));
+        this.deviationUndoStack.push(invertMultiMove(token));
         isDeviation = true;
         if (this.appMode === 'dojo') {
           this.dojoCombo = 0;
           this.dojoMistakes++;
         }
       }
-    } else if (this.appMode === 'academy' && this.currentLesson.kind === 'blind_boss') {
-      // Free blind solve move
     }
 
-    // Enqueue 3D spring animation
     this.rig.enqueueMove(token, {
       onSnap: () => {
         if (isDeviation) {
@@ -483,14 +647,12 @@ class PrismCubeApp {
       },
     });
 
-    // Check Safe-Zone Shield lock chime
-    const crossNowIntact = evaluateStages(this.cube).isWhiteCrossSolved;
-    if (!this.shieldWasIntact && crossNowIntact && this.isShieldActive()) {
+    const protNowIntact = this.checkCurrentProtectionIntact();
+    if (!this.shieldWasIntact && protNowIntact && this.isShieldActive()) {
       this.audio.playShieldLock();
     }
-    this.shieldWasIntact = crossNowIntact;
+    this.shieldWasIntact = protNowIntact;
 
-    // Check mission / rescue completion
     this.checkCompletionAfterMove();
     this.refreshVisualGuides();
     this.updateDockRhythmBar();
@@ -499,24 +661,34 @@ class PrismCubeApp {
 
   private advanceGuidedProgress(): void {
     if (this.appMode === 'academy') {
-      const lesson = this.currentLesson;
-      if (lesson.kind === 'fixed_sequence' && lesson.fixedMoves) {
-        this.fixedSeqCursor++;
-      } else if (
-        (lesson.kind === 'solver_guided' || lesson.kind === 'blind_boss') &&
-        this.activeSolverHint
-      ) {
-        this.solverSubCursor++;
-        if (this.solverSubCursor >= this.activeSolverHint.moves.length) {
-          this.blindPeekActive = false;
-          this.recomputeSolverHint();
+      if (this.order === 3) {
+        const lesson = PHASE1_LESSONS[this.lessonIdxByOrder[3]];
+        if (lesson.kind === 'fixed_sequence' && lesson.fixedMoves) {
+          this.fixedSeqCursor++;
+        } else if (this.activeHint) {
+          this.hintSubCursor++;
+          if (this.hintSubCursor >= this.activeHint.moves.length) {
+            this.blindPeekActive = false;
+            this.recomputeActiveHint();
+          }
+        }
+      } else {
+        const ml = this.currentMultiLesson!;
+        if (ml.kind === 'fixed_sequence' && ml.fixedMoves) {
+          this.fixedSeqCursor++;
+        } else if (this.activeHint) {
+          this.hintSubCursor++;
+          if (this.hintSubCursor >= this.activeHint.moves.length) {
+            this.blindPeekActive = false;
+            this.recomputeActiveHint();
+          }
         }
       }
       return;
     }
 
     if (this.appMode === 'dojo') {
-      const drill = DOJO_DRILLS[this.currentDrillIdx];
+      const drill = DOJO_DRILLS_BY_ORDER[this.order][this.drillIdxByOrder[this.order]];
       if (this.dojoCursor === 0) {
         this.dojoStartTime = performance.now();
       }
@@ -544,33 +716,49 @@ class PrismCubeApp {
       return;
     }
 
-    if (this.appMode === 'companion' && this.activeSolverHint) {
-      this.solverSubCursor++;
-      if (this.solverSubCursor >= this.activeSolverHint.moves.length) {
-        this.recomputeSolverHint();
+    if (this.appMode === 'companion' && this.activeHint) {
+      this.hintSubCursor++;
+      if (this.hintSubCursor >= this.activeHint.moves.length) {
+        if (this.order === 4) {
+          this.fixedRescueMoves4x4 = null;
+          this.activeHint = null;
+        } else {
+          this.recomputeActiveHint();
+        }
       }
     }
   }
 
   private checkCompletionAfterMove(): void {
     if (this.appMode === 'academy') {
-      const lesson = this.currentLesson;
-      let cleared = false;
-
-      if (lesson.kind === 'fixed_sequence' && lesson.fixedMoves) {
-        cleared = this.fixedSeqCursor >= lesson.fixedMoves.length && this.deviationUndoStack.length === 0;
-      } else if (lesson.isSolvedCheck) {
-        cleared = lesson.isSolvedCheck(this.cube);
-      }
-
-      if (cleared) {
-        this.markLessonCleared(lesson);
+      if (this.order === 3) {
+        const lesson = PHASE1_LESSONS[this.lessonIdxByOrder[3]];
+        const cleared =
+          lesson.kind === 'fixed_sequence' && lesson.fixedMoves
+            ? this.fixedSeqCursor >= lesson.fixedMoves.length && this.deviationUndoStack.length === 0
+            : lesson.isSolvedCheck
+              ? lesson.isSolvedCheck(this.cube3)
+              : false;
+        if (cleared) this.markLessonCleared(lesson.id, lesson.title);
+      } else {
+        const ml = this.currentMultiLesson!;
+        const cleared =
+          ml.kind === 'fixed_sequence' && ml.fixedMoves
+            ? this.fixedSeqCursor >= ml.fixedMoves.length && this.deviationUndoStack.length === 0
+            : ml.isCompleted
+              ? ml.isCompleted(this.multiCube)
+              : false;
+        if (cleared) this.markLessonCleared(ml.id, ml.title);
       }
     } else if (this.appMode === 'companion') {
-      const done = getNextPedagogicalHint(this.cube, this.companionGoal) === null;
-      if (done) {
-        this.activeSolverHint = null;
-        this.deviationUndoStack = [];
+      const done =
+        this.order === 3
+          ? getNextPedagogicalHint(this.cube3, this.companionGoal3x3) === null
+          : this.order === 2
+            ? getNext2x2PedagogicalHint(this.multiCube, this.companionGoal2x2) === null
+            : this.fixedRescueMoves4x4 === null && this.multiCube.isSolved();
+      if (done && this.deviationUndoStack.length === 0) {
+        this.activeHint = null;
         this.rig.triggerVictoryPulse();
         this.audio.playVictoryFanfare();
       }
@@ -578,20 +766,19 @@ class PrismCubeApp {
   }
 
   private handleCubieClick(cubieId: string): void {
-    if (this.appMode !== 'academy') return;
-    const lesson = this.currentLesson;
+    if (this.appMode !== 'academy' || this.order !== 3) return;
+    const lesson = PHASE1_LESSONS[this.lessonIdxByOrder[3]];
     if (lesson.kind !== 'anatomy_click' || !lesson.clickTargets) return;
 
     const targetSpec = lesson.clickTargets[this.anatomySubIdx];
     if (!targetSpec) return;
 
-    if (targetSpec.match(cubieId, this.cube)) {
+    if (targetSpec.match(cubieId, this.cube3)) {
       this.audio.playMoveSnap(this.anatomySubIdx);
       this.anatomySubIdx++;
       this.anatomyLastFeedback = '✅ 识别精准！';
-
       if (this.anatomySubIdx >= lesson.clickTargets.length) {
-        this.markLessonCleared(lesson);
+        this.markLessonCleared(lesson.id, lesson.title);
       }
     } else {
       this.audio.playDeviationCue();
@@ -605,9 +792,9 @@ class PrismCubeApp {
     this.renderLeftPanel();
   }
 
-  private markLessonCleared(lesson: LessonStep): void {
-    const firstTime = !this.completedLessonIds.has(lesson.id);
-    this.completedLessonIds.add(lesson.id);
+  private markLessonCleared(id: string, title: string): void {
+    const firstTime = !this.completedLessonIds.has(id);
+    this.completedLessonIds.add(id);
     this.deviationUndoStack = [];
     this.rig.triggerVictoryPulse();
     if (firstTime) {
@@ -615,16 +802,13 @@ class PrismCubeApp {
     }
 
     const toast = document.getElementById('victoryToast')!;
-    const titleEl = document.getElementById('victoryTitle')!;
-    const descEl = document.getElementById('victoryDesc')!;
-    const nextBtn = document.getElementById('btnToastNext')!;
-
-    titleEl.textContent = `🎉 已通关：${lesson.title}`;
-    const isLast = this.currentLessonIdx >= PHASE1_LESSONS.length - 1;
-    descEl.textContent = isLast
-      ? '恭喜完成 Phase 1 全部主线考核！可前往律动道场刷连击或用真魔方联动挑战六面全还原！'
-      : '空间直觉与肌肉记忆已同步，准备好迎接下一阶段了吗？';
-    nextBtn.style.display = isLast ? 'none' : 'inline-block';
+    document.getElementById('victoryTitle')!.textContent = `🎉 已通关：${title}`;
+    const total = this.getLessonsCountForOrder(this.order);
+    const isLast = this.lessonIdxByOrder[this.order] >= total - 1;
+    document.getElementById('victoryDesc')!.textContent = isLast
+      ? `恭喜打通 ${this.order}×${this.order} 学院全部章节！可顶栏切换其他阶数或进入律动道场！`
+      : '空间直觉与肌肉记忆已同步，点击进入下一课！';
+    document.getElementById('btnToastNext')!.style.display = isLast ? 'none' : 'inline-block';
     toast.classList.remove('hidden');
   }
 
@@ -634,14 +818,11 @@ class PrismCubeApp {
       this.handleUserMove(next);
       return;
     }
-    // If in blind boss without peek, turn on peek & execute 1 step
-    if (this.appMode === 'academy' && this.currentLesson.kind === 'blind_boss') {
+    if (this.isBlindFreeMode()) {
       this.blindPeekActive = true;
-      this.recomputeSolverHint();
+      this.recomputeActiveHint();
       const peekMove = this.getExpectedNextMove();
-      if (peekMove) {
-        this.handleUserMove(peekMove);
-      }
+      if (peekMove) this.handleUserMove(peekMove);
     }
   }
 
@@ -649,57 +830,76 @@ class PrismCubeApp {
   // 3D Holographic Visual Synchronization
   // ==========================================================================
 
+  private checkCurrentProtectionIntact(): boolean {
+    if (this.order === 3) return evaluateStages(this.cube3).isWhiteCrossSolved;
+    if (this.order === 2) return evaluate2x2Stages(this.multiCube).isFirstLayerSolved;
+    return this.multiCube.evaluate4x4Centers().uniformCenterFaces === 6;
+  }
+
   private isShieldActive(): boolean {
-    if (this.appMode === 'academy') return this.currentLesson.enableShield;
     if (this.appMode === 'dojo') return true;
-    return evaluateStages(this.cube).isWhiteCrossSolved;
+    if (this.appMode === 'academy') {
+      if (this.order === 3) return PHASE1_LESSONS[this.lessonIdxByOrder[3]].enableShield;
+      return this.currentMultiLesson?.enableShield ?? false;
+    }
+    return this.checkCurrentProtectionIntact();
   }
 
   private refreshHoloArrowOnly(): void {
     if (this.hoverPreviewToken) {
-      this.holo.showMoveGuide(this.hoverPreviewToken, false);
+      this.holo.showMoveGuide(this.hoverPreviewToken, false, this.order);
       return;
     }
     const isUndo = this.deviationUndoStack.length > 0;
     const nextMove = this.getExpectedNextMove();
-    this.holo.showMoveGuide(nextMove, isUndo);
+    this.holo.showMoveGuide(nextMove, isUndo, this.order);
   }
 
   private refreshVisualGuides(): void {
-    this.holo.syncWithCube(this.cube);
+    const activeModel = this.activeCubeModel;
+    this.holo.syncWithCube(activeModel);
     this.refreshHoloArrowOnly();
 
     // Front Anchor Pill
-    const frontCol = this.cube.getCenterColor('F');
-    const topCol = this.cube.getCenterColor('U');
+    const frontCol =
+      activeModel instanceof MultiCubeModel
+        ? activeModel.getDominantFaceColor('F')
+        : activeModel.getCenterColor('F');
+    const topCol =
+      activeModel instanceof MultiCubeModel
+        ? activeModel.getDominantFaceColor('U')
+        : activeModel.getCenterColor('U');
     const dot = document.getElementById('frontAnchorDot')!;
     dot.style.background = COLOR_META[frontCol].css;
     dot.style.color = COLOR_META[frontCol].css;
+    const orderTag = this.order === 2 ? '二阶无心锚点' : this.order === 4 ? '四阶中心主色' : '三阶中心定锚';
     document.getElementById('frontAnchorText')!.textContent =
-      `正面锚点：${COLOR_META[frontCol].name}心朝前 · ${COLOR_META[topCol].name}心朝上`;
+      `${orderTag}：${COLOR_META[frontCol].name}面朝前 · ${COLOR_META[topCol].name}面朝上`;
 
     // Safe-Zone Shield
     const shieldOn = this.isShieldActive();
-    const stages = evaluateStages(this.cube);
-    this.holo.setSafeZoneShield(shieldOn, stages.isWhiteCrossSolved);
+    const intact = this.checkCurrentProtectionIntact();
+    this.holo.setSafeZoneShield(shieldOn, intact);
 
     const shieldBanner = document.getElementById('shieldBanner')!;
     if (shieldOn) {
       shieldBanner.classList.remove('hidden');
-      shieldBanner.classList.toggle('borrowed', !stages.isWhiteCrossSolved);
-      shieldBanner.textContent = stages.isWhiteCrossSolved
-        ? '🛡️ 底层白十字保护盾：完好锁定'
-        : '⚡ 保护区临时借道中 · 打完第 4 拍自动闭合复原';
+      shieldBanner.classList.toggle('borrowed', !intact);
+      const shieldSubject =
+        this.order === 4 ? '六面 2×2 中心保护盾' : this.order === 2 ? '底层四白角保护盾' : '底层白十字保护盾';
+      shieldBanner.textContent = intact
+        ? `🛡️ ${shieldSubject}：完好锁定`
+        : `⚡ ${shieldSubject}临时借道中 · 连招切回自动复原`;
     } else {
       shieldBanner.classList.add('hidden');
     }
 
-    // Bullet-Time Deviation Alert Banner
+    // Deviation Alert Banner
     const devAlert = document.getElementById('deviationAlert')!;
     if (this.deviationUndoStack.length > 0) {
       const undoTok = this.deviationUndoStack[this.deviationUndoStack.length - 1];
       document.getElementById('deviationText')!.textContent =
-        `⚠️ 动作偏离！请沿琥珀色光环做【${MOVE_DEFS[undoTok].cnLabel}】退回正轨`;
+        `⚠️ 动作偏离！请沿琥珀色光环做【${MULTI_MOVE_SPECS[undoTok].cnLabel}】退回正轨`;
       devAlert.classList.remove('hidden');
     } else {
       devAlert.classList.add('hidden');
@@ -707,18 +907,24 @@ class PrismCubeApp {
 
     // X-Ray Focus Dimming
     let level: FocusVisualLevel = 'full';
-    let focusSet = getFocusPieceIds(this.cube, 'full');
-    let highlightTargets: string[] = [];
+    let focusSet = new Set<string>(activeModel.pieces.map((p) => p.id));
+    let highlightTargets: string[] = this.activeHint?.targetPieceIds ?? [];
 
     if (this.appMode === 'academy') {
-      const lesson = this.currentLesson;
-      level = this.focusOverride ?? lesson.focusLevel;
-      highlightTargets = this.activeSolverHint?.targetPieceIds ?? [];
-      focusSet = getFocusPieceIds(this.cube, lesson.focusStage, highlightTargets);
+      if (this.order === 3) {
+        const lesson = PHASE1_LESSONS[this.lessonIdxByOrder[3]];
+        level = this.focusOverride ?? lesson.focusLevel;
+        focusSet = getFocusPieceIds(this.cube3, lesson.focusStage, highlightTargets);
+      } else {
+        const ml = this.currentMultiLesson!;
+        level = this.focusOverride ?? ml.focusLevel;
+        if (ml.getFocusIds) {
+          focusSet = ml.getFocusIds(this.multiCube);
+          highlightTargets.forEach((id) => focusSet.add(id));
+        }
+      }
     } else if (this.appMode === 'companion') {
       level = this.focusOverride ?? 'subtle';
-      highlightTargets = this.activeSolverHint?.targetPieceIds ?? [];
-      focusSet = getFocusPieceIds(this.cube, 'full', highlightTargets);
     } else {
       level = this.focusOverride ?? 'full';
     }
@@ -732,7 +938,7 @@ class PrismCubeApp {
     const peekBtn = document.getElementById('btnPeekHint')!;
 
     peekBtn.style.display =
-      this.appMode === 'academy' && this.currentLesson.kind === 'blind_boss'
+      this.appMode === 'academy' && this.isBlindFreeMode() && this.order !== 4
         ? 'inline-block'
         : 'none';
 
@@ -740,52 +946,57 @@ class PrismCubeApp {
     let activeIdx = -1;
 
     if (this.appMode === 'dojo') {
-      const drill = DOJO_DRILLS[this.currentDrillIdx];
-      titleEl.textContent = `🎵 律动节拍器 · ${drill.name}`;
-      labels = drill.beatLabels;
+      const drill = DOJO_DRILLS_BY_ORDER[this.order][this.drillIdxByOrder[this.order]];
+      titleEl.textContent = `🎵 ${this.order}阶律动道场 · ${drill.name}`;
+      labels = drill.beatLabels.slice(0, 10);
       const total = drill.cycleMoves.length * drill.totalCycles;
       if (this.dojoCursor < total) {
-        activeIdx = this.dojoCursor % drill.cycleMoves.length;
+        activeIdx = (this.dojoCursor % drill.cycleMoves.length) % labels.length;
       }
-    } else if (
-      this.appMode === 'academy' &&
-      this.currentLesson.kind === 'fixed_sequence' &&
-      this.currentLesson.fixedMoves
-    ) {
-      const isLeft = this.currentLesson.id.includes('left');
-      titleEl.textContent = isLeft
-        ? '核心四拍触发器 · 左手镜像「上·勾·下·回」'
-        : '核心四拍触发器 · 右手「上·勾·下·回」';
-      labels = isLeft
-        ? ["1. 左上 (L')", "2. 右勾 (U')", '3. 左下 (L)', '4. 左回 (U)']
-        : ['1. 上 (R)', '2. 勾 (U)', "3. 下 (R')", "4. 回 (U')"];
-      if (this.fixedSeqCursor < this.currentLesson.fixedMoves.length) {
-        activeIdx = this.fixedSeqCursor % 4;
+    } else if (this.appMode === 'academy') {
+      const fixedMoves: MultiMoveToken[] | undefined =
+        this.order === 3
+          ? (PHASE1_LESSONS[this.lessonIdxByOrder[3]].fixedMoves as MultiMoveToken[] | undefined)
+          : this.currentMultiLesson?.fixedMoves;
+
+      if (fixedMoves) {
+        titleEl.textContent = `${this.order}阶核心连招跟拍 (${Math.min(this.fixedSeqCursor + 1, fixedMoves.length)}/${fixedMoves.length})`;
+        const windowStart = Math.floor(this.fixedSeqCursor / 6) * 6;
+        const slice = fixedMoves.slice(windowStart, windowStart + 6);
+        labels = slice.map((m, idx) => `${windowStart + idx + 1}. ${MULTI_MOVE_SPECS[m].cnLabel}`);
+        if (this.fixedSeqCursor < fixedMoves.length) {
+          activeIdx = this.fixedSeqCursor - windowStart;
+        }
+      } else if (this.activeHint) {
+        titleEl.textContent = `全息分步引导 (${this.hintSubCursor + 1}/${this.activeHint.moves.length})`;
+        labels = this.activeHint.moves.map((m, i) => `${i + 1}. ${MULTI_MOVE_SPECS[m].cnLabel}`);
+        activeIdx = this.hintSubCursor;
+      } else {
+        titleEl.textContent =
+          this.order === 4
+            ? '四阶操控提示：外层直接滑色块 · 内层滑中间两列 · 按住 Shift 滑或点粉色键触发双层宽转(Rw/Uw)'
+            : '自由操控态 · 直接在魔方色块上按住滑动，或使用键盘 / 下方按钮';
       }
-    } else if (this.activeSolverHint) {
-      titleEl.textContent = `当前引导连招（${this.solverSubCursor + 1}/${this.activeSolverHint.moves.length}）`;
-      labels = this.activeSolverHint.moves.map((m, i) => `${i + 1}. ${MOVE_DEFS[m].cnLabel}`);
-      activeIdx = this.solverSubCursor;
-    } else {
-      titleEl.textContent = '自由操控态 · 直接在魔方色块上按住滑动，或使用键盘/下方按钮';
+    } else if (this.activeHint) {
+      titleEl.textContent = `真魔方跟拧导航 (${this.hintSubCursor + 1}/${this.activeHint.moves.length})`;
+      labels = this.activeHint.moves.slice(0, 8).map((m, i) => `${i + 1}. ${MULTI_MOVE_SPECS[m].cnLabel}`);
+      activeIdx = Math.min(this.hintSubCursor, labels.length - 1);
     }
 
     pillsEl.innerHTML = labels
-      .map(
-        (lbl, idx) =>
-          `<span class="beat-pill ${idx === activeIdx ? 'active' : ''}">${lbl}</span>`
-      )
+      .map((lbl, idx) => `<span class="beat-pill ${idx === activeIdx ? 'active' : ''}">${lbl}</span>`)
       .join('');
   }
 
   // ==========================================================================
-  // Left Panel Dynamic Rendering (Academy / Dojo / Real-Cube Companion)
+  // Left Panel Rendering (2x2 / 3x3 / 4x4 Academy, Dojo, Companion)
   // ==========================================================================
 
   private renderLeftPanel(): void {
     const panel = document.getElementById('leftPanel')!;
     if (this.appMode === 'academy') {
-      panel.innerHTML = this.buildAcademyPanelHTML();
+      panel.innerHTML =
+        this.order === 3 ? this.build3x3AcademyHTML() : this.buildMultiOrderAcademyHTML();
       this.bindAcademyPanelEvents(panel);
     } else if (this.appMode === 'dojo') {
       panel.innerHTML = this.buildDojoPanelHTML();
@@ -796,8 +1007,126 @@ class PrismCubeApp {
     }
   }
 
-  private buildAcademyPanelHTML(): string {
-    const lesson = this.currentLesson;
+  private buildMultiOrderAcademyHTML(): string {
+    const lessons = this.order === 2 ? LESSONS_2X2 : LESSONS_4X4;
+    const curIdx = this.lessonIdxByOrder[this.order];
+    const lesson = lessons[curIdx];
+
+    // Unique stage tabs
+    const seenStages = new Map<number, string>();
+    for (const l of lessons) {
+      if (!seenStages.has(l.stageIndex)) seenStages.set(l.stageIndex, l.stageShortLabel);
+    }
+
+    const stageCols = seenStages.size;
+    const stageTabsHTML = Array.from(seenStages.entries())
+      .map(([sIdx, label]) => {
+        const group = lessons.filter((l) => l.stageIndex === sIdx);
+        const allDone = group.every((l) => this.completedLessonIds.has(l.id));
+        const isCur = lesson.stageIndex === sIdx;
+        return `<button class="stage-pill-btn ${isCur ? 'active' : ''} ${allDone ? 'cleared' : ''}" data-jump-stage="${sIdx}">
+          ${label.replace('\n', '<br/>')}
+        </button>`;
+      })
+      .join('');
+
+    const subStepsHTML = lessons
+      .map((l, idx) => ({ l, idx }))
+      .filter(({ l }) => l.stageIndex === lesson.stageIndex)
+      .map(
+        ({ l, idx }) => `
+        <button class="substep-btn ${idx === curIdx ? 'active' : ''} ${this.completedLessonIds.has(l.id) ? 'done' : ''}" data-jump-lesson="${idx}">
+          ${this.completedLessonIds.has(l.id) ? '✓ ' : ''}${l.stepLabel}
+        </button>
+      `
+      )
+      .join('');
+
+    let dynamicCardHTML = '';
+    if (lesson.kind === 'fixed_sequence' && lesson.fixedMoves) {
+      const total = lesson.fixedMoves.length;
+      dynamicCardHTML = `
+        <div class="live-hint-card">
+          <div class="live-hint-header">
+            <span>⚡ ${this.order}阶全息跟拍进度</span>
+            <span>${this.fixedSeqCursor} / ${total} 步</span>
+          </div>
+          <div class="live-hint-title">跟随 3D 光轨滑动或点下方动作键（或点「▶ 演示提示步」观摩）</div>
+          <div class="live-moves-strip">
+            ${lesson.fixedMoves
+              .map(
+                (m, i) =>
+                  `<span class="move-chip ${i < this.fixedSeqCursor ? 'done' : i === this.fixedSeqCursor ? 'active' : ''}">${m}</span>`
+              )
+              .join('')}
+          </div>
+          ${
+            this.order === 4
+              ? `<div class="live-hint-detail">四阶进度：已合中心 ${this.multiCube.evaluate4x4Centers().uniformCenterFaces}/6 面 · 已配双生棱 ${this.multiCube.count4x4PairedEdges()}/12 组</div>`
+              : ''
+          }
+        </div>
+      `;
+    } else if (this.activeHint) {
+      dynamicCardHTML = `
+        <div class="live-hint-card">
+          <div class="live-hint-header"><span>🧭 ${this.activeHint.stageTag}</span></div>
+          <div class="live-hint-title">${this.activeHint.title}</div>
+          <div class="live-hint-detail">${this.activeHint.detail}</div>
+          <div class="live-moves-strip">
+            ${this.activeHint.moves
+              .map(
+                (m, i) =>
+                  `<span class="move-chip ${i < this.hintSubCursor ? 'done' : i === this.hintSubCursor ? 'active' : ''}">${MULTI_MOVE_SPECS[m].cnLabel}</span>`
+              )
+              .join('')}
+          </div>
+        </div>
+      `;
+    } else if (lesson.kind === 'blind_2x2') {
+      const rep2 = evaluate2x2Stages(this.multiCube);
+      dynamicCardHTML = `
+        <div class="live-hint-card">
+          <div class="live-hint-header"><span>⚔️ 二阶无提示实战进度</span></div>
+          <div class="live-hint-title">
+            底层成对归位：${rep2.isFirstLayerSolved ? '4/4 已完成 ✅' : `${rep2.bottomWhiteSolvedCount}/4`}
+          </div>
+          <div class="live-hint-detail">卡壳时可点击右下角【💡 瞄一眼提示】召唤一步全息引导！</div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="stage-pills" style="grid-template-columns: repeat(${stageCols}, 1fr);">${stageTabsHTML}</div>
+      <div class="lesson-steps-row">${subStepsHTML}</div>
+
+      <div class="mission-box">
+        <div class="mission-tag-row">
+          <span class="mission-badge">${lesson.stageName} · ${lesson.stepLabel}</span>
+        </div>
+        <h3 class="mission-title">${lesson.title}</h3>
+        <p class="mission-desc">${lesson.instruction}</p>
+        <div class="mnemonic-callout">💡 ${lesson.mnemonic}</div>
+      </div>
+
+      ${dynamicCardHTML}
+
+      <div class="panel-btn-row">
+        <button class="secondary-action-btn" id="btnResetLesson">🔄 重置本课</button>
+        ${
+          curIdx < lessons.length - 1
+            ? `<button class="primary-action-btn" id="btnNextLesson">下一课 ▶</button>`
+            : this.order === 2
+              ? `<button class="primary-action-btn" id="btnPromoteNextOrder">🚀 晋升三阶 3×3 学院</button>`
+              : `<button class="primary-action-btn" id="btnGo4x4Sandbox">🎲 进入四阶自由打乱沙盒</button>`
+        }
+      </div>
+    `;
+  }
+
+  private build3x3AcademyHTML(): string {
+    const curIdx = this.lessonIdxByOrder[3];
+    const lesson = PHASE1_LESSONS[curIdx];
     const stages = [0, 1, 2, 3];
     const stageNames = ['Stage 0\n骨架', 'Stage 1\n白十字', 'Stage 2\n四拍律动', 'Stage 3\n第一层'];
 
@@ -812,14 +1141,11 @@ class PrismCubeApp {
       })
       .join('');
 
-    const stageLessons = PHASE1_LESSONS.map((l, idx) => ({ l, idx })).filter(
-      (item) => item.l.stageIndex === lesson.stageIndex
-    );
-
-    const subStepsHTML = stageLessons
+    const subStepsHTML = PHASE1_LESSONS.map((l, idx) => ({ l, idx }))
+      .filter((item) => item.l.stageIndex === lesson.stageIndex)
       .map(
         ({ l, idx }) =>
-          `<button class="substep-btn ${idx === this.currentLessonIdx ? 'active' : ''} ${
+          `<button class="substep-btn ${idx === curIdx ? 'active' : ''} ${
             this.completedLessonIds.has(l.id) ? 'done' : ''
           }" data-jump-lesson="${idx}">
             ${this.completedLessonIds.has(l.id) ? '✓ ' : ''}${l.stepLabel}
@@ -827,9 +1153,7 @@ class PrismCubeApp {
       )
       .join('');
 
-    // Specific interactive status card
     let dynamicCardHTML = '';
-
     if (lesson.kind === 'anatomy_click' && lesson.clickTargets) {
       const curTarget = lesson.clickTargets[this.anatomySubIdx];
       dynamicCardHTML = `
@@ -868,36 +1192,34 @@ class PrismCubeApp {
           </div>
         </div>
       `;
-    } else if (this.activeSolverHint) {
+    } else if (this.activeHint) {
       dynamicCardHTML = `
         <div class="live-hint-card">
           <div class="live-hint-header">
-            <span>🧭 全息空间引导 · ${this.activeSolverHint.stageTag}</span>
+            <span>🧭 全息空间引导 · ${this.activeHint.stageTag}</span>
           </div>
-          <div class="live-hint-title">${this.activeSolverHint.title}</div>
-          <div class="live-hint-detail">${this.activeSolverHint.detail}</div>
+          <div class="live-hint-title">${this.activeHint.title}</div>
+          <div class="live-hint-detail">${this.activeHint.detail}</div>
           <div class="live-moves-strip">
-            ${this.activeSolverHint.moves
+            ${this.activeHint.moves
               .map(
                 (m, i) =>
-                  `<span class="move-chip ${i < this.solverSubCursor ? 'done' : i === this.solverSubCursor ? 'active' : ''}">${MOVE_DEFS[m].cnLabel}</span>`
+                  `<span class="move-chip ${i < this.hintSubCursor ? 'done' : i === this.hintSubCursor ? 'active' : ''}">${MULTI_MOVE_SPECS[m].cnLabel}</span>`
               )
               .join('')}
           </div>
         </div>
       `;
     } else if (lesson.kind === 'blind_boss') {
-      const rep = evaluateStages(this.cube);
+      const rep = evaluateStages(this.cube3);
       dynamicCardHTML = `
         <div class="live-hint-card">
-          <div class="live-hint-header">
-            <span>⚔️ 纯净无提示实战进度</span>
-          </div>
+          <div class="live-hint-header"><span>⚔️ 纯净无提示实战进度</span></div>
           <div class="live-hint-title">
             底十字：${rep.whiteCrossCount}/4 · 第一层白角：${rep.firstLayerCornerCount}/4
           </div>
           <div class="live-hint-detail">
-            独立思考并动手拨层！如果中途忘记怎么救某颗块，点击下方【💡 瞄一眼提示】即可临时召唤一步全息光轨。
+            独立思考并动手拨层！中途忘记怎么救某颗块时，点右下角【💡 瞄一眼提示】临时召唤一步全息光轨。
           </div>
         </div>
       `;
@@ -921,27 +1243,30 @@ class PrismCubeApp {
       <div class="panel-btn-row">
         <button class="secondary-action-btn" id="btnResetLesson">🔄 重新生成本课</button>
         ${
-          this.currentLessonIdx < PHASE1_LESSONS.length - 1
+          curIdx < PHASE1_LESSONS.length - 1
             ? `<button class="primary-action-btn" id="btnNextLesson">下一课 ▶</button>`
-            : `<button class="primary-action-btn" id="btnJumpFullRescue">🚀 继续挑战二三层全还原</button>`
+            : `<button class="primary-action-btn" id="btnPromote4x4">🚀 晋升四阶 4×4 降阶学院</button>`
         }
       </div>
     `;
   }
 
   private bindAcademyPanelEvents(panel: HTMLElement): void {
+    const lessonsList =
+      this.order === 2 ? LESSONS_2X2 : this.order === 4 ? LESSONS_4X4 : PHASE1_LESSONS;
+
     panel.querySelectorAll('[data-jump-stage]').forEach((el) => {
       el.addEventListener('click', () => {
         const sIdx = Number((el as HTMLElement).dataset.jumpStage);
-        const firstIdx = PHASE1_LESSONS.findIndex((l) => l.stageIndex === sIdx);
-        if (firstIdx >= 0) this.loadLesson(firstIdx);
+        const firstIdx = lessonsList.findIndex((l) => l.stageIndex === sIdx);
+        if (firstIdx >= 0) this.loadCurrentOrderLesson(firstIdx);
       });
     });
 
     panel.querySelectorAll('[data-jump-lesson]').forEach((el) => {
       el.addEventListener('click', () => {
         const idx = Number((el as HTMLElement).dataset.jumpLesson);
-        this.loadLesson(idx);
+        this.loadCurrentOrderLesson(idx);
       });
     });
 
@@ -953,31 +1278,31 @@ class PrismCubeApp {
     }
 
     panel.querySelector('#btnResetLesson')?.addEventListener('click', () => {
-      this.loadLesson(this.currentLessonIdx);
+      this.loadCurrentOrderLesson(this.lessonIdxByOrder[this.order]);
     });
 
     panel.querySelector('#btnNextLesson')?.addEventListener('click', () => {
-      this.loadLesson(Math.min(PHASE1_LESSONS.length - 1, this.currentLessonIdx + 1));
+      const cur = this.lessonIdxByOrder[this.order];
+      this.loadCurrentOrderLesson(Math.min(lessonsList.length - 1, cur + 1));
     });
 
-    panel.querySelector('#btnJumpFullRescue')?.addEventListener('click', () => {
-      // Seamlessly carry current cube into Companion Full-Solve Guided Mode!
-      this.appMode = 'companion';
-      this.companionTab = 'presets';
-      this.companionGoal = 'full_solve';
-      this.activeRescueTitle = '进阶实战：从第一层一路拼至六面彻底还原';
-      document.querySelectorAll('#modeNav .nav-tab').forEach((b) => {
-        b.classList.toggle('active', (b as HTMLElement).dataset.appMode === 'companion');
-      });
-      this.recomputeSolverHint();
-      this.refreshVisualGuides();
-      this.updateDockRhythmBar();
-      this.renderLeftPanel();
+    panel.querySelector('#btnPromoteNextOrder')?.addEventListener('click', () => {
+      this.switchCubeOrder(3);
+    });
+
+    panel.querySelector('#btnPromote4x4')?.addEventListener('click', () => {
+      this.switchCubeOrder(4);
+    });
+
+    panel.querySelector('#btnGo4x4Sandbox')?.addEventListener('click', () => {
+      this.switchAppMode('companion');
     });
   }
 
   private buildDojoPanelHTML(): string {
-    const drill = DOJO_DRILLS[this.currentDrillIdx];
+    const drills = DOJO_DRILLS_BY_ORDER[this.order];
+    const curDrillIdx = this.drillIdxByOrder[this.order];
+    const drill = drills[curDrillIdx];
     const totalBeats = drill.cycleMoves.length * drill.totalCycles;
     const acc =
       this.dojoCursor + this.dojoMistakes === 0
@@ -986,9 +1311,9 @@ class PrismCubeApp {
 
     return `
       <div class="mission-box">
-        <span class="mission-badge" style="width:fit-content;">🎵 肌肉记忆打桩机 · Trigger Dojo</span>
-        <h3 class="mission-title">把「上·勾·下·回」练成不经大脑的条件反射</h3>
-        <p class="mission-desc">支持鼠标滑屏、下方按钮连点、键盘（R/U 或竞速键 I/J/K/F）以及蓝牙智能魔方体感竞速！</p>
+        <span class="mission-badge" style="width:fit-content;">🎵 ${this.order}阶肌肉记忆道场 · Trigger Dojo</span>
+        <h3 class="mission-title">把 ${this.order}×${this.order} 核心连招练成指尖条件反射</h3>
+        <p class="mission-desc">支持直接滑魔方、点下方按钮、键盘（${this.order === 4 ? 'Alt+R/U 触发双层宽转' : 'R/U 或竞速键 I/J/K/F'}）高速冲刺！</p>
       </div>
 
       <div class="dojo-stats-grid">
@@ -1011,20 +1336,22 @@ class PrismCubeApp {
           ? `<div class="live-hint-card" style="border-color:#34d399;">
               <div class="live-hint-header"><span>🏆 本轮特训结算</span><span>最高连击 ${this.dojoMaxCombo}</span></div>
               <div class="live-hint-title">评级：${this.dojoFinishedGrade}</div>
-              <div class="live-hint-detail">手速 ${this.dojoLastTps} TPS · 魔方已随群论周期完美复原！</div>
+              <div class="live-hint-detail">手速 ${this.dojoLastTps} TPS！</div>
             </div>`
           : ''
       }
 
       <div>
-        ${DOJO_DRILLS.map(
-          (d, idx) => `
-          <div class="drill-card ${idx === this.currentDrillIdx ? 'active' : ''}" data-drill-idx="${idx}">
+        ${drills
+          .map(
+            (d, idx) => `
+          <div class="drill-card ${idx === curDrillIdx ? 'active' : ''}" data-drill-idx="${idx}">
             <h4>${d.name}</h4>
             <p>${d.subtitle}</p>
           </div>
         `
-        ).join('')}
+          )
+          .join('')}
       </div>
 
       <div class="panel-btn-row">
@@ -1041,11 +1368,121 @@ class PrismCubeApp {
       });
     });
     panel.querySelector('#btnRestartDrill')?.addEventListener('click', () => {
-      this.startDojoDrill(this.currentDrillIdx);
+      this.startDojoDrill(this.drillIdxByOrder[this.order]);
     });
   }
 
   private buildCompanionPanelHTML(): string {
+    // 2x2 Companion Panel
+    if (this.order === 2) {
+      const rem2 = solve2x2WithPedagogy(this.multiCube, this.companionGoal2x2, 80);
+      const guide2 = this.activeHint
+        ? `
+          <div class="live-hint-card">
+            <div class="live-hint-header">
+              <span>🧭 ${this.activeHint.stageTag}</span>
+              <span>预计还需 ${rem2.hints.length} 组动作</span>
+            </div>
+            <div class="live-hint-title">${this.activeHint.title}</div>
+            <div class="live-hint-detail">${this.activeHint.detail}</div>
+            <div class="live-moves-strip">
+              ${this.activeHint.moves
+                .map(
+                  (m, i) =>
+                    `<span class="move-chip ${i < this.hintSubCursor ? 'done' : i === this.hintSubCursor ? 'active' : ''}">${MULTI_MOVE_SPECS[m].cnLabel}</span>`
+                )
+                .join('')}
+            </div>
+          </div>
+        `
+        : `
+          <div class="live-hint-card" style="border-color:#34d399;">
+            <div class="live-hint-title">🎉 二阶魔方已完美复原！</div>
+            <div class="live-hint-detail">点击下方随机打乱或卡壳场景可继续体验二阶全程教学跟拧。</div>
+          </div>
+        `;
+
+      return `
+        <div class="panel-btn-row">
+          <button class="primary-action-btn" id="btnScramble2x2Rescue">🎲 随机打乱二阶并开启全程跟拧</button>
+        </div>
+        ${guide2}
+        <div style="font-size:12px;color:#94a3b8;font-weight:700;">二阶真魔方高频卡壳 3 秒同步：</div>
+        <div>
+          ${RESCUE_CARDS_2X2.map(
+            (c, idx) => `
+            <div class="rescue-card" data-rescue-idx="${idx}">
+              <span class="r-tag">${c.tag}</span>
+              <h4>${c.title}</h4>
+              <p>${c.symptom}</p>
+            </div>
+          `
+          ).join('')}
+        </div>
+      `;
+    }
+
+    // 4x4 Companion & Free Sandbox Panel
+    if (this.order === 4) {
+      const cRep = this.multiCube.evaluate4x4Centers();
+      const eCnt = this.multiCube.count4x4PairedEdges();
+      const guide4 = this.activeHint
+        ? `
+          <div class="live-hint-card">
+            <div class="live-hint-header">
+              <span>🧭 ${this.activeHint.stageTag}</span>
+              <span>${this.hintSubCursor + 1} / ${this.activeHint.moves.length} 步</span>
+            </div>
+            <div class="live-hint-title">${this.activeHint.title}</div>
+            <div class="live-hint-detail">${this.activeHint.detail}</div>
+            <div class="live-moves-strip">
+              ${this.activeHint.moves
+                .map(
+                  (m, i) =>
+                    `<span class="move-chip ${i < this.hintSubCursor ? 'done' : i === this.hintSubCursor ? 'active' : ''}">${m}</span>`
+                )
+                .join('')}
+            </div>
+          </div>
+        `
+        : `
+          <div class="live-hint-card">
+            <div class="live-hint-header"><span>📊 四阶降阶实时诊断仪</span></div>
+            <div class="live-hint-title">
+              2×2 中心：${cRep.uniformCenterFaces}/6 面 ${cRep.all6CentersValidWCA ? '(配色正确✅)' : ''} · 双生棱：${eCnt}/12 组
+            </div>
+            <div class="live-hint-detail">
+              ${
+                this.multiCube.isSolved()
+                  ? '🎉 四阶六面已完美还原！可点选下方偶阶特殊情况急救或自由打乱挑战！'
+                  : '自由沙盒态：可在色块上直接滑动（按住 Shift 滑触发双层宽转 Rw/Uw），随时诊断你的中心配色与合棱进度！'
+              }
+            </div>
+          </div>
+        `;
+
+      return `
+        <div class="panel-btn-row">
+          <button class="primary-action-btn" id="btnScramble4x4Sandbox">🎲 随机打乱四阶 (自由降阶沙盒)</button>
+          <button class="secondary-action-btn" id="btnReset4x4Clean">✨ 复原</button>
+        </div>
+        ${guide4}
+        <div style="font-size:12px;color:#94a3b8;font-weight:700;">四阶真魔方 4 大死胡同（含两大 Parity 魔咒）一键急救：</div>
+        <div>
+          ${RESCUE_CARDS_4X4.map(
+            (c, idx) => `
+            <div class="rescue-card" data-rescue-idx="${idx}">
+              <span class="r-tag">${c.tag}</span>
+              <h4>${c.title}</h4>
+              <p>${c.symptom}</p>
+            </div>
+          `
+          ).join('')}
+        </div>
+      `;
+    }
+
+    // 3x3 Full Dual-Layer Physical Cube Companion (Presets + 54-Sticker Net Cloner + WebBluetooth)
     const tabBtns = `
       <div class="companion-subtabs">
         <button class="stage-pill-btn ${this.companionTab === 'presets' ? 'active' : ''}" data-comp-tab="presets">⚡ 卡壳快选</button>
@@ -1054,22 +1491,21 @@ class PrismCubeApp {
       </div>
     `;
 
-    // Active Live Rescue Guide Box
-    const remainingCheck = solveWithPedagogy(this.cube, this.companionGoal, 120);
-    const guideCard = this.activeSolverHint
+    const remainingCheck = solveWithPedagogy(this.cube3, this.companionGoal3x3, 120);
+    const guideCard = this.activeHint
       ? `
         <div class="live-hint-card">
           <div class="live-hint-header">
-            <span>🧭 ${this.activeSolverHint.stageTag}</span>
+            <span>🧭 ${this.activeHint.stageTag}</span>
             <span>预计还需 ${remainingCheck.hints.length} 组动作</span>
           </div>
-          <div class="live-hint-title">${this.activeSolverHint.title}</div>
-          <div class="live-hint-detail">${this.activeSolverHint.detail}</div>
+          <div class="live-hint-title">${this.activeHint.title}</div>
+          <div class="live-hint-detail">${this.activeHint.detail}</div>
           <div class="live-moves-strip">
-            ${this.activeSolverHint.moves
+            ${this.activeHint.moves
               .map(
                 (m, i) =>
-                  `<span class="move-chip ${i < this.solverSubCursor ? 'done' : i === this.solverSubCursor ? 'active' : ''}">${MOVE_DEFS[m].cnLabel}</span>`
+                  `<span class="move-chip ${i < this.hintSubCursor ? 'done' : i === this.hintSubCursor ? 'active' : ''}">${MULTI_MOVE_SPECS[m].cnLabel}</span>`
               )
               .join('')}
           </div>
@@ -1078,7 +1514,7 @@ class PrismCubeApp {
       : `
         <div class="live-hint-card" style="border-color:#34d399;">
           <div class="live-hint-title">🎉 目标阶段已完美救回！</div>
-          <div class="live-hint-detail">手里的真魔方已经脱困！你可以选择下方其他卡壳情景，或直接打乱测试全流程教学复原。</div>
+          <div class="live-hint-detail">手里的真魔方已经脱困！你可以选择下方其他卡壳情景，或打开 54 格克隆任意真魔方。</div>
         </div>
       `;
 
@@ -1086,7 +1522,7 @@ class PrismCubeApp {
       return `
         ${tabBtns}
         ${guideCard}
-        <div style="font-size:12px;color:#94a3b8;font-weight:700;">点选你手里真魔方遇到的卡壳死胡同（3秒同步）：</div>
+        <div style="font-size:12px;color:#94a3b8;font-weight:700;">点选你手里三阶真魔方遇到的卡壳死胡同（3秒同步）：</div>
         <div>
           ${REAL_CUBE_RESCUE_PRESETS.map(
             (p, idx) => `
@@ -1105,19 +1541,18 @@ class PrismCubeApp {
       return `
         ${tabBtns}
         <div class="mission-box">
-          <span class="mission-badge" style="width:fit-content;">真魔方 1:1 完整状态克隆</span>
+          <span class="mission-badge" style="width:fit-content;">三阶真魔方 1:1 完整状态克隆</span>
           <h3 class="mission-title">${this.activeRescueTitle}</h3>
           <p class="mission-desc">
             手里有一颗完全拧乱的普通真魔方？打开 54 格十字展开涂色板（内置群论奇偶与扭转角物理校验防填错），一键克隆到 3D 魔方，用「上·勾·下·回」一步步带你复原！
           </p>
           <button class="primary-action-btn" id="btnOpenNetModal">🎨 打开 54 格真魔方涂色克隆台</button>
-          <button class="secondary-action-btn" id="btnRandomScrambleRescue">🎲 随机生成一颗全乱魔方体验全程跟拧</button>
+          <button class="secondary-action-btn" id="btnRandomScrambleRescue">🎲 随机生成全乱三阶体验全程跟拧</button>
         </div>
         ${guideCard}
       `;
     }
 
-    // Bluetooth Smart Cube Tab
     return `
       ${tabBtns}
       <div class="mission-box">
@@ -1159,20 +1594,55 @@ class PrismCubeApp {
       });
     });
 
+    panel.querySelector('#btnScramble2x2Rescue')?.addEventListener('click', () => {
+      this.multiCube = new MultiCubeModel(2);
+      this.multiCube.applyFormula(MultiCubeModel.generateScramble(2, 11));
+      this.rig.rebuildFromModel(this.multiCube);
+      this.deviationUndoStack = [];
+      this.companionGoal2x2 = 'full_solve_2x2';
+      this.recomputeActiveHint();
+      this.refreshVisualGuides();
+      this.updateDockRhythmBar();
+      this.renderLeftPanel();
+    });
+
+    panel.querySelector('#btnScramble4x4Sandbox')?.addEventListener('click', () => {
+      this.multiCube = new MultiCubeModel(4);
+      this.multiCube.applyFormula(MultiCubeModel.generateScramble(4, 26));
+      this.rig.rebuildFromModel(this.multiCube);
+      this.deviationUndoStack = [];
+      this.fixedRescueMoves4x4 = null;
+      this.activeHint = null;
+      this.refreshVisualGuides();
+      this.updateDockRhythmBar();
+      this.renderLeftPanel();
+    });
+
+    panel.querySelector('#btnReset4x4Clean')?.addEventListener('click', () => {
+      this.multiCube = new MultiCubeModel(4);
+      this.rig.rebuildFromModel(this.multiCube);
+      this.deviationUndoStack = [];
+      this.fixedRescueMoves4x4 = null;
+      this.activeHint = null;
+      this.refreshVisualGuides();
+      this.updateDockRhythmBar();
+      this.renderLeftPanel();
+    });
+
     panel.querySelector('#btnOpenNetModal')?.addEventListener('click', () => {
-      this.netDraft = this.cube.toFacelets();
+      this.netDraft = this.cube3.toFacelets();
       this.renderNetModalContents();
       document.getElementById('netModal')!.classList.remove('hidden');
     });
 
     panel.querySelector('#btnRandomScrambleRescue')?.addEventListener('click', () => {
-      this.cube.reset();
-      this.cube.applyFormula(CubeModel.generateScramble(20));
-      this.rig.rebuildFromModel(this.cube);
+      this.cube3.reset();
+      this.cube3.applyFormula(CubeModel.generateScramble(20));
+      this.rig.rebuildFromModel(this.cube3);
       this.deviationUndoStack = [];
-      this.companionGoal = 'full_solve';
-      this.activeRescueTitle = '全乱魔方 7 阶全程教学跟拧';
-      this.recomputeSolverHint();
+      this.companionGoal3x3 = 'full_solve';
+      this.activeRescueTitle = '全乱三阶 7 阶全程教学跟拧';
+      this.recomputeActiveHint();
       this.refreshVisualGuides();
       this.updateDockRhythmBar();
       this.renderLeftPanel();
@@ -1186,30 +1656,20 @@ class PrismCubeApp {
     });
   }
 
-  // ==========================================================================
-  // 54-Sticker Interactive Net Cloner Modal
-  // ==========================================================================
-
   private renderNetModalContents(): void {
     const gridEl = document.getElementById('cubeNetGrid')!;
     const paletteEl = document.getElementById('paletteList')!;
     const box = document.getElementById('netValidationBox')!;
 
-    // Lock center stickers to canonical WCA Yellow-Top, White-Bottom, Green-Front, Orange-Right, Red-Left, Blue-Back
     for (const face of ['U', 'D', 'F', 'B', 'R', 'L'] as FaceName[]) {
       this.netDraft[face][4] = DEFAULT_FACE_COLORS[face];
     }
 
-    // Count colors
     const counts: Record<CubeColor, number> = { Y: 0, W: 0, G: 0, B: 0, O: 0, R: 0 };
     for (const face of ['U', 'D', 'F', 'B', 'R', 'L'] as FaceName[]) {
       for (const c of this.netDraft[face]) counts[c]++;
     }
 
-    // Render 4x3 Cross Unfolded Net:
-    // [ . ] [ U ] [ . ] [ . ]
-    // [ L ] [ F ] [ R ] [ B ]
-    // [ . ] [ D ] [ . ] [ . ]
     const layout: Array<FaceName | null> = [
       null, 'U', null, null,
       'L',  'F', 'R',  'B',
@@ -1246,7 +1706,7 @@ class PrismCubeApp {
         const el = cell as HTMLElement;
         const f = el.dataset.netFace as FaceName;
         const idx = Number(el.dataset.netIdx);
-        if (idx === 4) return; // Center locked!
+        if (idx === 4) return;
         this.netDraft[f][idx] = this.selectedPaintColor;
         box.classList.remove('error');
         box.textContent = '已更新贴纸颜色，填完后点击下方【校验并克隆】';

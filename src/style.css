@@ -63,10 +63,46 @@ html, body, #app {
   box-shadow: 0 10px 32px rgba(2, 6, 23, 0.55);
 }
 
+.brand-and-order {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 .brand {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.order-switcher {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+}
+.order-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-sub);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.order-btn:hover {
+  color: #fff;
+}
+.order-btn.active {
+  color: #0b1120;
+  background: linear-gradient(135deg, #38bdf8, #818cf8);
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.45);
 }
 .brand-icon {
   font-size: 24px;
@@ -642,6 +678,16 @@ html, body, #app {
 .pad-key.orient-key {
   border-color: rgba(52, 211, 153, 0.35);
   color: #a7f3d0;
+}
+.pad-key.wide-key {
+  border-color: rgba(217, 70, 239, 0.48);
+  background: rgba(134, 25, 143, 0.26);
+  color: #f5d0fe;
+}
+.pad-key.wide-key:hover {
+  border-color: #e879f9;
+  background: rgba(192, 38, 211, 0.38);
+  color: #fff;
 }
 
 /* 54-Sticker Net Modal */

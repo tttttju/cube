@@ -1,21 +1,20 @@
 import * as THREE from 'three';
-import { MOVE_DEFS } from '../core/CubeModel.ts';
-import type { Axis, MoveToken } from '../core/CubeModel.ts';
+import type { Axis } from '../core/CubeModel.ts';
+import { MULTI_MOVE_SPECS } from '../core/MultiCubeModel.ts';
+import type { MultiMoveToken, SliceKind } from '../core/MultiCubeModel.ts';
 import { CubeRig } from '../render/CubeRig.ts';
 import { SceneManager } from '../render/SceneManager.ts';
 
 export interface GestureCallbacks {
-  onMove: (token: MoveToken) => void;
+  onMove: (token: MultiMoveToken) => void;
   onCubieClick?: (cubieId: string) => void;
 }
 
 /**
- * Intuitive 3D Surface Swipe-to-Turn + Orbit Camera Controller:
- * - Drag starting on a cubie face -> projects perpendicular rotation tangent vectors
- *   onto 2D screen space and picks the exact Rubik's Cube slice move matching user swipe!
- * - Tap without dragging on a cubie -> fires `onCubieClick` (for Stage 0 piece anatomy quiz).
- * - Drag starting on background (or right mouse button) -> orbits 360 deg around cube.
- * - Double-click background -> snaps back to Golden 35-deg Teaching View.
+ * Multi-Order (2x2 / 3x3 / 4x4) 3D Surface Swipe-to-Turn + Orbit Camera Controller:
+ * - Drag starting on any cubie face -> projects perpendicular rotation tangent vectors
+ *   onto 2D screen space and matches exact outer slice, inner 4x4 slice (`r/u/f/l/d/b`),
+ *   wide 2-layer turn (`Rw/Uw/...` when holding Shift!), or 3x3 middle-band whole-cube rotation!
  */
 export class GestureController {
   private raycaster = new THREE.Raycaster();
@@ -26,6 +25,7 @@ export class GestureController {
   private startY = 0;
   private prevX = 0;
   private prevY = 0;
+  private shiftHeld = false;
 
   private hitPointWorld = new THREE.Vector3();
   private hitNormalWorld = new THREE.Vector3();
@@ -50,6 +50,7 @@ export class GestureController {
       this.startY = e.clientY;
       this.prevX = e.clientX;
       this.prevY = e.clientY;
+      this.shiftHeld = e.shiftKey;
 
       if (e.button === 2) {
         this.mode = 'orbit';
@@ -86,7 +87,7 @@ export class GestureController {
         const dist = Math.hypot(totalDx, totalDy);
         if (dist >= 15) {
           this.mode = 'cube_swiped';
-          const move = this.resolveSliceMoveFromSwipe(totalDx, totalDy);
+          const move = this.resolveSliceMoveFromSwipe(totalDx, totalDy, e.shiftKey || this.shiftHeld);
           if (move) {
             this.callbacks.onMove(move);
           }
@@ -148,7 +149,6 @@ export class GestureController {
     const cv = this.rig.findCubieById(cubieId);
     if (!cv) return null;
 
-    // Compute world normal snapped to dominant cardinal axis
     const worldNormal = first.face
       ? first.face.normal.clone().transformDirection(first.object.matrixWorld)
       : first.point.clone().normalize();
@@ -169,7 +169,7 @@ export class GestureController {
     };
   }
 
-  private resolveSliceMoveFromSwipe(dx: number, dy: number): MoveToken | null {
+  private resolveSliceMoveFromSwipe(dx: number, dy: number, wideModifier: boolean): MultiMoveToken | null {
     const swipe2D = new THREE.Vector2(dx, dy).normalize();
     const rect = this.domElement.getBoundingClientRect();
 
@@ -184,7 +184,6 @@ export class GestureController {
     const p0Screen = worldToScreen(this.hitPointWorld);
     const [gx, gy, gz] = this.hitGrid;
 
-    // Candidate axes are the two axes perpendicular to hitNormalWorld
     const candidateAxes: Axis[] = [];
     if (Math.abs(this.hitNormalWorld.x) < 0.5) candidateAxes.push('x');
     if (Math.abs(this.hitNormalWorld.y) < 0.5) candidateAxes.push('y');
@@ -203,7 +202,6 @@ export class GestureController {
             : new THREE.Vector3(0, 0, 1);
 
       for (const dir of [-1, 1] as Array<-1 | 1>) {
-        // Instantaneous tangent velocity of point P rotating around +axis with sign `dir`: (dir * axis) x P
         const tangent = omegaAxis.clone().multiplyScalar(dir).cross(this.hitPointWorld);
         if (tangent.lengthSq() < 1e-5) continue;
         const p1World = this.hitPointWorld.clone().addScaledVector(tangent.normalize(), 0.4);
@@ -224,26 +222,28 @@ export class GestureController {
     if (bestScore < 0.35) return null;
 
     const layerCoord = bestAxis === 'x' ? gx : bestAxis === 'y' ? gy : gz;
+    const maxC = this.rig.order - 1;
 
-    // Middle slice drag -> whole-cube rotation (x, y, z) so dragging the center band turns the whole cube intuitively!
+    let targetKind: SliceKind;
     if (layerCoord === 0) {
-      for (const [tok, def] of Object.entries(MOVE_DEFS)) {
-        if (def.layers.length === 3 && def.axis === bestAxis && def.dir === bestDir && def.quarters === 1) {
-          return tok as MoveToken;
-        }
-      }
+      targetKind = 'all';
+    } else if (this.rig.order === 4 && wideModifier) {
+      targetKind = layerCoord > 0 ? 'wide_pos' : 'wide_neg';
+    } else if (Math.abs(layerCoord) === maxC) {
+      targetKind = layerCoord > 0 ? 'outer_pos' : 'outer_neg';
+    } else {
+      // 4x4 inner slice (+1 or -1)
+      targetKind = layerCoord > 0 ? 'inner_pos' : 'inner_neg';
     }
 
-    // Outer layer drag -> find matching single-slice quarter turn
-    for (const [tok, def] of Object.entries(MOVE_DEFS)) {
+    for (const [tok, spec] of Object.entries(MULTI_MOVE_SPECS)) {
       if (
-        def.layers.length === 1 &&
-        def.layers[0] === layerCoord &&
-        def.axis === bestAxis &&
-        def.dir === bestDir &&
-        def.quarters === 1
+        spec.sliceKind === targetKind &&
+        spec.axis === bestAxis &&
+        spec.dir === bestDir &&
+        spec.quarters === 1
       ) {
-        return tok as MoveToken;
+        return tok as MultiMoveToken;
       }
     }
 
