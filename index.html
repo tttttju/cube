@@ -51,6 +51,9 @@
           <button class="tool-chip active" id="btnAudioToggle" title="开关程序化磁吸咔哒声与四拍和弦">
             🔊 和弦
           </button>
+          <button class="tool-chip active" id="btnQualityToggle" title="切换 3D 渲染画质（极致含全息辉光 / 流畅省电稳 60 帧）">
+            ✨ 极致
+          </button>
           <button class="tool-chip" id="btnResetCamera" title="回正黄金 35° 教学基准视角">
             🧭 回正
           </button>
@@ -180,6 +183,9 @@
           </div>
         </div>
       </div>
+
+      <!-- Lightweight Bottom Toast (Back-to-exit / Quality Switch Notice) -->
+      <div class="app-hint-toast hidden" id="appHintToast"></div>
 
       <!-- Toast Celebration Banner -->
       <div class="victory-toast hidden" id="victoryToast">

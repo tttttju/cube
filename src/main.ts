@@ -25,11 +25,19 @@ import { CubeRig } from './render/CubeRig.ts';
 import type { FocusVisualLevel } from './render/CubeRig.ts';
 import { HoloOverlays } from './render/HoloOverlays.ts';
 import { SceneManager } from './render/SceneManager.ts';
+import type { QualityTier } from './render/SceneManager.ts';
 import { GestureController } from './interaction/GestureController.ts';
 import { KeyboardController } from './interaction/KeyboardController.ts';
 import { SynthAudio } from './interaction/SynthAudio.ts';
 import { BluetoothCubeAdapter } from './companion/BluetoothCubeAdapter.ts';
 import type { BluetoothStatus } from './companion/BluetoothCubeAdapter.ts';
+import {
+  exitNativeApp,
+  initNativeBridge,
+  isNativeAndroidApp,
+  isNativeApp,
+} from './app/NativeBridge.ts';
+import { loadPersistedState, savePersistedState } from './app/ProgressStore.ts';
 import { PHASE1_LESSONS } from './pedagogy/CampaignCurriculum.ts';
 import { REAL_CUBE_RESCUE_PRESETS } from './pedagogy/RhythmDojo.ts';
 import {
@@ -69,10 +77,16 @@ class PrismCubeApp {
   private appMode: AppMode = 'academy';
   private focusOverride: FocusVisualLevel | null = null;
   private zenPanelCollapsed = false;
+  private qualityTier: QualityTier = 'high';
+  private paused = false;
+  private lastBackPressAt = 0;
+  private hintToastTimer: number | null = null;
 
-  // Per-order Academy Campaign Progress
+  // Per-order Academy Campaign Progress (persisted across sessions!)
   private lessonIdxByOrder: Record<CubeOrder, number> = { 2: 0, 3: 0, 4: 0 };
   private completedLessonIds = new Set<string>();
+  private bestTpsByDrill: Record<string, number> = {};
+  private bestComboByDrill: Record<string, number> = {};
   private anatomySubIdx = 0;
   private anatomyLastFeedback = '';
   private fixedSeqCursor = 0;
@@ -99,9 +113,11 @@ class PrismCubeApp {
   private fixedRescueMoves4x4: MultiMoveToken[] | null = null;
   private activeRescueTitle = '真魔方分步跟拧导航';
   private btStatus: BluetoothStatus = {
-    supported: typeof navigator !== 'undefined' && 'bluetooth' in navigator,
+    supported: !isNativeAndroidApp() && typeof navigator !== 'undefined' && 'bluetooth' in navigator,
     connected: false,
-    message: '未连接蓝牙智能魔方（已完整支持三阶 Giiker 计客 / 小米智能魔方体感直连；GAN / 魔域 GATT 扫描已预留）',
+    message: isNativeAndroidApp()
+      ? '当前为离线 Android Pad 应用，暂未启用原生 BLE 蓝牙插件；2/3/4 阶课程、律动道场与 54 格克隆均可 100% 离线使用'
+      : '未连接蓝牙智能魔方（已完整支持三阶 Giiker 计客 / 小米智能魔方体感直连；GAN / 魔域 GATT 扫描已预留）',
   };
   private btRecentMoves: MultiMoveToken[] = [];
 
@@ -143,13 +159,43 @@ class PrismCubeApp {
       }
     );
 
+    // Restore persisted user progress & tablet preferences
+    const saved = loadPersistedState(isNativeApp());
+    this.completedLessonIds = new Set(saved.completedLessonIds);
+    this.bestTpsByDrill = { ...saved.bestTpsByDrill };
+    this.bestComboByDrill = { ...saved.bestComboByDrill };
+    this.lessonIdxByOrder = {
+      2: Math.min(saved.lessonIdxByOrder[2], LESSONS_2X2.length - 1),
+      3: Math.min(saved.lessonIdxByOrder[3], PHASE1_LESSONS.length - 1),
+      4: Math.min(saved.lessonIdxByOrder[4], LESSONS_4X4.length - 1),
+    };
+    this.audio.enabled = saved.audioEnabled;
+    this.holo.setMirrorsVisible(saved.mirrorsVisible);
+    this.qualityTier = saved.qualityTier;
+    this.sceneMgr.setQualityTier(this.qualityTier);
+    this.order = saved.lastOrder;
+    if (this.order !== 3) {
+      this.multiCube = new MultiCubeModel(this.order);
+    }
+
     this.bindGlobalUI();
+    this.syncToolbarPreferenceButtons();
     this.bindLayoutMetricsObserver();
-    this.loadCurrentOrderLesson(0);
+    document.querySelectorAll('#orderSwitcher .order-btn').forEach((b) => {
+      b.classList.toggle('active', Number((b as HTMLElement).dataset.cubeOrder) === this.order);
+    });
+    document.getElementById('pad4x4Group')!.classList.toggle('hidden', this.order !== 4);
+    document.getElementById('app')!.classList.toggle('order-4', this.order === 4);
+    this.loadCurrentOrderLesson(this.lessonIdxByOrder[this.order]);
 
     let prevNow = performance.now();
+    let rafId = 0;
     const tick = (now: number) => {
-      requestAnimationFrame(tick);
+      if (this.paused) {
+        rafId = 0;
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
       const dt = Math.min(0.06, (now - prevNow) / 1000);
       prevNow = now;
       const elapsed = now / 1000;
@@ -163,7 +209,97 @@ class PrismCubeApp {
       );
       this.sceneMgr.render(dt, elapsed);
     };
-    requestAnimationFrame(tick);
+    rafId = requestAnimationFrame(tick);
+
+    initNativeBridge({
+      onPause: () => {
+        this.paused = true;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        this.audio.suspend();
+      },
+      onResume: () => {
+        if (!this.paused) return;
+        this.paused = false;
+        this.audio.resume();
+        prevNow = performance.now();
+        if (!rafId) rafId = requestAnimationFrame(tick);
+      },
+      onBackButton: () => this.handleAndroidBackButton(),
+    });
+  }
+
+  private persistProgress(): void {
+    savePersistedState({
+      completedLessonIds: Array.from(this.completedLessonIds),
+      lastOrder: this.order,
+      lessonIdxByOrder: { ...this.lessonIdxByOrder },
+      bestTpsByDrill: { ...this.bestTpsByDrill },
+      bestComboByDrill: { ...this.bestComboByDrill },
+      audioEnabled: this.audio.enabled,
+      mirrorsVisible: this.holo.areMirrorsVisible(),
+      qualityTier: this.qualityTier,
+    });
+  }
+
+  private syncToolbarPreferenceButtons(): void {
+    const btnMirror = document.getElementById('btnMirrorToggle');
+    if (btnMirror) btnMirror.classList.toggle('active', this.holo.areMirrorsVisible());
+
+    const btnAudio = document.getElementById('btnAudioToggle');
+    if (btnAudio) {
+      btnAudio.classList.toggle('active', this.audio.enabled);
+      btnAudio.textContent = this.audio.enabled ? '🔊 和弦' : '🔇 静音';
+    }
+
+    const btnQuality = document.getElementById('btnQualityToggle');
+    if (btnQuality) {
+      btnQuality.classList.toggle('active', this.qualityTier === 'high');
+      btnQuality.textContent = this.qualityTier === 'high' ? '✨ 极致' : '⚡ 流畅';
+    }
+  }
+
+  private showHintToast(message: string, durationMs = 2000): void {
+    const el = document.getElementById('appHintToast');
+    if (!el) return;
+    el.textContent = message;
+    el.classList.remove('hidden');
+    if (this.hintToastTimer !== null) {
+      window.clearTimeout(this.hintToastTimer);
+    }
+    this.hintToastTimer = window.setTimeout(() => {
+      el.classList.add('hidden');
+      this.hintToastTimer = null;
+    }, durationMs);
+  }
+
+  private handleAndroidBackButton(): void {
+    const netModal = document.getElementById('netModal')!;
+    if (!netModal.classList.contains('hidden')) {
+      netModal.classList.add('hidden');
+      return;
+    }
+
+    const victoryToast = document.getElementById('victoryToast')!;
+    if (!victoryToast.classList.contains('hidden')) {
+      victoryToast.classList.add('hidden');
+      return;
+    }
+
+    if (this.zenPanelCollapsed) {
+      document.getElementById('btnZenToggle')?.click();
+      return;
+    }
+
+    const now = Date.now();
+    if (now - this.lastBackPressAt < 2000) {
+      exitNativeApp();
+    } else {
+      this.lastBackPressAt = now;
+      this.showHintToast('再按一次返回键退出棱镜魔方', 2000);
+    }
   }
 
   private get activeCubeModel(): CubeModel | MultiCubeModel {
@@ -247,6 +383,7 @@ class PrismCubeApp {
       const next = !this.holo.areMirrorsVisible();
       this.holo.setMirrorsVisible(next);
       btnMirror.classList.toggle('active', next);
+      this.persistProgress();
     });
 
     const btnKeyMode = document.getElementById('btnKeyMode')!;
@@ -263,6 +400,21 @@ class PrismCubeApp {
       this.audio.enabled = !this.audio.enabled;
       btnAudio.classList.toggle('active', this.audio.enabled);
       btnAudio.textContent = this.audio.enabled ? '🔊 和弦' : '🔇 静音';
+      this.persistProgress();
+    });
+
+    const btnQuality = document.getElementById('btnQualityToggle')!;
+    btnQuality.addEventListener('click', () => {
+      this.qualityTier = this.qualityTier === 'high' ? 'balanced' : 'high';
+      this.sceneMgr.setQualityTier(this.qualityTier);
+      this.syncToolbarPreferenceButtons();
+      this.persistProgress();
+      this.showHintToast(
+        this.qualityTier === 'high'
+          ? '✨ 已切换：极致画质（开启全息辉光与高分辨率）'
+          : '⚡ 已切换：流畅省电（平板高分屏稳 60 帧）',
+        1800
+      );
     });
 
     document.getElementById('btnResetCamera')!.addEventListener('click', () => {
@@ -402,6 +554,7 @@ class PrismCubeApp {
     } else {
       this.loadRescuePreset(0);
     }
+    this.persistProgress();
   }
 
   private switchAppMode(mode: AppMode): void {
@@ -467,6 +620,7 @@ class PrismCubeApp {
     this.refreshVisualGuides();
     this.updateDockRhythmBar();
     this.renderLeftPanel();
+    this.persistProgress();
   }
 
   private startDojoDrill(drillIdx: number): void {
@@ -528,6 +682,7 @@ class PrismCubeApp {
     this.refreshVisualGuides();
     this.updateDockRhythmBar();
     this.renderLeftPanel();
+    this.persistProgress();
   }
 
   private recomputeActiveHint(): void {
@@ -798,6 +953,15 @@ class PrismCubeApp {
             : acc >= 0.88
               ? 'S · 磁吸快手'
               : 'A · 律动达人';
+        this.bestTpsByDrill[drill.id] = Math.max(
+          this.bestTpsByDrill[drill.id] ?? 0,
+          this.dojoLastTps
+        );
+        this.bestComboByDrill[drill.id] = Math.max(
+          this.bestComboByDrill[drill.id] ?? 0,
+          this.dojoMaxCombo
+        );
+        this.persistProgress();
         this.rig.triggerVictoryPulse();
         this.audio.playVictoryFanfare();
       }
@@ -883,6 +1047,7 @@ class PrismCubeApp {
   private markLessonCleared(id: string, title: string): void {
     const firstTime = !this.completedLessonIds.has(id);
     this.completedLessonIds.add(id);
+    this.persistProgress();
     this.deviationUndoStack = [];
     this.rig.triggerVictoryPulse();
     if (firstTime) {
@@ -1443,14 +1608,19 @@ class PrismCubeApp {
 
       <div>
         ${drills
-          .map(
-            (d, idx) => `
+          .map((d, idx) => {
+            const bestTps = this.bestTpsByDrill[d.id];
+            const bestCombo = this.bestComboByDrill[d.id];
+            const recordTag = bestTps
+              ? ` · 🏆 最高 ${bestTps.toFixed(1)} TPS / ${bestCombo} 连击`
+              : '';
+            return `
           <div class="drill-card ${idx === curDrillIdx ? 'active' : ''}" data-drill-idx="${idx}">
             <h4>${d.name}</h4>
-            <p>${d.subtitle}</p>
+            <p>${d.subtitle}${recordTag}</p>
           </div>
-        `
-          )
+        `;
+          })
           .join('')}
       </div>
 

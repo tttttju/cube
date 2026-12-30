@@ -22,6 +22,16 @@ npm test        # 校验 WCA 群论手性、54格奇偶校验器与 150 组随�
 npm run build   # TypeScript 严格类型检查与生产构建
 ```
 
+## Android Pad 离线 App（Capacitor + GitHub Actions 自动出包）
+
+- 本仓库已内置 Capacitor Android 平板工程（`android/`）与云端自动化构建工作流（[.github/workflows/android-apk.yml](./.github/workflows/android-apk.yml)）。
+- 每次推送到 `main` 分支或在 GitHub Actions 页面手动触发 `Build Android Pad APK`，云端会自动跑完单测、生产构建并输出离线安装包 `prism-cube-android-pad-debug.apk`（可直接下载到小米/华为/三星等安卓平板安装）；推送 `v*` 标签还会自动发布至 GitHub Releases。
+- 若需在云端输出正式签名版 Release APK / AAB，只需在 GitHub 仓库 Secrets 配置：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。
+- 本地同步前端产物到 Android 工程：
+  ```bash
+  npm run android:sync
+  ```
+
 ## 核心功能模块
 
 1. **🎓 星轨学院（Phase 1 四大主线章节）**

@@ -26,6 +26,18 @@ export class SynthAudio {
     return this.ctx;
   }
 
+  public suspend(): void {
+    if (this.ctx && this.ctx.state === 'running') {
+      this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  public resume(): void {
+    if (this.enabled && this.ctx && this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+  }
+
   public playMoveSnap(beatIndex = -1): void {
     const ctx = this.ensureContext();
     if (!ctx) return;

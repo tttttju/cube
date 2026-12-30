@@ -4,6 +4,8 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
+export type QualityTier = 'high' | 'balanced';
+
 export class SceneManager {
   public readonly scene = new THREE.Scene();
   public readonly camera: THREE.PerspectiveCamera;
@@ -31,6 +33,7 @@ export class SceneManager {
   private currentOffsetY = 28;
   private targetOffsetY = 28;
   private wasPortrait = false;
+  private qualityTier: QualityTier = 'high';
 
   constructor(private container: HTMLElement) {
     const w = Math.max(320, container.clientWidth);
@@ -56,7 +59,7 @@ export class SceneManager {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = this.computePixelRatio();
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -262,6 +265,25 @@ export class SceneManager {
     this.starFieldCyan = makeDustLayer(220, 0x38bdf8, 0.22, 0.45, 7.5, 26);
     this.starFieldGold = makeDustLayer(75, 0xfbbf24, 0.19, 0.34, 9.5, 28);
     this.scene.add(this.starFieldCyan, this.starFieldGold);
+  }
+
+  private computePixelRatio(): number {
+    const raw = window.devicePixelRatio || 1;
+    return this.qualityTier === 'balanced' ? Math.min(raw, 1.35) : Math.min(raw, 2);
+  }
+
+  public getQualityTier(): QualityTier {
+    return this.qualityTier;
+  }
+
+  /** Switch between 'high' (full 2x DPR + HDR Bloom) and 'balanced' (1.35x DPR cap, Bloom off for steady 60fps on 3K Android tablets) */
+  public setQualityTier(tier: QualityTier): void {
+    this.qualityTier = tier;
+    const dpr = this.computePixelRatio();
+    this.renderer.setPixelRatio(dpr);
+    this.composer.setPixelRatio(dpr);
+    this.bloomPass.enabled = tier === 'high';
+    this.onResize();
   }
 
   private getDefaultRadius(w: number, h: number): number {

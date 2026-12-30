@@ -909,6 +909,27 @@ button, input {
   gap: 8px;
 }
 
+/* Lightweight Hint Toast */
+.app-hint-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--dock-h) + max(26px, env(safe-area-inset-bottom) + 16px));
+  transform: translateX(-50%);
+  z-index: 40;
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: rgba(10, 18, 36, 0.94);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  color: #e0f2fe;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.7);
+  pointer-events: none;
+}
+
 /* Victory Toast */
 .victory-toast {
   position: fixed;
