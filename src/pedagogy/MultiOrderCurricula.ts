@@ -272,7 +272,7 @@ export const LESSONS_4X4: MultiOrderLesson[] = [
     stepLabel: '⚡ 单棱翻转破咒',
     title: '偶阶灵异事件 ①：顶面出现「3 正 1 反」单条黄棱翻转！',
     instruction:
-      '三阶顶面永远只会出现 0/2/4 条黄棱，而四阶有 50% 概率只剩前顶这一条双生棱单独翻反（OLL Parity）！把它放正前方，跟随双层流光打出对称韵律的翻棱破咒连招！',
+      '三阶顶面永远只会出现 0/2/4 条黄棱，而四阶有 50% 概率只剩前顶这一条双生棱单独翻反（OLL Parity）！把它放正前方，跟随双层流光打出 18 步经典 Lucas 翻棱破咒连招（注：该顺手公式会在翻棱同时对调前上两角，实操时放在拼顶十字阶段最省力）！',
     mnemonic: '韵律分组记忆：[双上·顶半·翻身·双上·顶半] → [双上·顶半·双下·顶半] → [左双下·顶半·双下·顶半] → [双上·顶半·双下·顶半·双下]',
     kind: 'fixed_sequence',
     focusLevel: 'full',
@@ -409,8 +409,8 @@ export const DOJO_DRILLS_BY_ORDER: Record<CubeOrder, MultiOrderDrill[]> = {
     {
       id: 'd4_edge_flip',
       order: 4,
-      name: '四阶配棱核心「翻棱调头术」往返连击',
-      subtitle: 'R U R\' F R\' F\' R（连打 2 轮原地复原，专治同高撞色棱！）',
+      name: '四阶配棱核心「翻棱调头术」连击特训',
+      subtitle: 'R U R\' F R\' F\' R（四阶合棱 7 步翻棱调头核心连招 · 连打 2 轮强化肌肉记忆）',
       beatLabels: ['上 R', '勾 U', "下 R'", '关门 F', "右下 R'", "开门 F'", '右上 R'],
       cycleMoves: parseMultiMoves("R U R' F R' F' R"),
       totalCycles: 2,
@@ -429,8 +429,8 @@ export const DOJO_DRILLS_BY_ORDER: Record<CubeOrder, MultiOrderDrill[]> = {
     {
       id: 'd4_oll_parity',
       order: 4,
-      name: '四阶 OLL 单棱翻转破咒全套特训（15拍）',
-      subtitle: '攻克四阶最难一招，练成手指韵律永不再忘！',
+      name: '四阶 OLL 单棱翻转破咒全套特训（18拍）',
+      subtitle: '攻克四阶最难一招，练成 18 步对称手指韵律永不再忘！',
       beatLabels: [
         'Rw', 'U2', '翻x', 'Rw', 'U2', 'Rw', 'U2', "Rw'", 'U2', 'Lw', 'U2', "Rw'", 'U2', 'Rw', 'U2', "Rw'", 'U2', "Rw'",
       ],
@@ -506,7 +506,7 @@ export const RESCUE_CARDS_4X4: MultiRescueCard[] = [
     order: 4,
     tag: '四阶 50% 必遇魔咒 ①',
     title: '拼顶面黄十字时出现「3 条黄棱 + 1 条反色棱」单棱翻转！',
-    symptom: '把反色双生棱朝向自己正前方，跟随全息双层光轨一步步解开 OLL Parity 魔咒！',
+    symptom: '把反色双生棱朝向自己正前方，跟随全息双层光轨完成 18 步经典 Lucas OLL Parity 破咒（会同时对调前上两角，适合顶十字阶段执行）！',
     setupFormula: invertFormula(OLL_PARITY_FORMULA).join(' '),
     rescueMoves: parseMultiMoves(OLL_PARITY_FORMULA),
   },

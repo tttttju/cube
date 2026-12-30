@@ -67,7 +67,7 @@ export const REAL_CUBE_RESCUE_PRESETS: RescuePreset[] = [
     tag: '第一关高频卡壳',
     title: '底面拼出了白十字，但侧面颜色和中心对不上（假十字）',
     symptom: '手里的真魔方底下是白十字，可侧面红绿橙蓝乱了套。点击加载学习不毁十字快速调换！',
-    setupFormula: "F2 U R2 U' F2",
+    setupFormula: "F2 U' R2 U F2",
     goal: 'white_cross',
   },
   {
@@ -99,7 +99,7 @@ export const REAL_CUBE_RESCUE_PRESETS: RescuePreset[] = [
     tag: '顶层黄十字卡壳',
     title: '顶面只有孤零零一颗黄中心点，怎么进化出黄十字？',
     symptom: '演示「关前门 F → 上勾下回 → 开前门 F\'」如何从孤点 → 九点钟拐角 → 一字横杠 → 黄十字！',
-    setupFormula: "F R U R' U' F' U2 F R U R' U' F' U F R U R' U' F'",
+    setupFormula: "R U2 R2 F R F' U2 R' F R F'",
     goal: 'yellow_cross',
   },
   {

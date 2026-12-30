@@ -12,6 +12,7 @@ import {
   MULTI_MOVE_SPECS,
   MultiCubeModel,
   invertMultiMove,
+  resolveSliceLayers,
 } from './core/MultiCubeModel.ts';
 import type { CubeOrder, MultiMoveToken } from './core/MultiCubeModel.ts';
 import {
@@ -65,6 +66,7 @@ class PrismCubeApp {
 
   private appMode: AppMode = 'academy';
   private focusOverride: FocusVisualLevel | null = null;
+  private zenPanelCollapsed = false;
 
   // Per-order Academy Campaign Progress
   private lessonIdxByOrder: Record<CubeOrder, number> = { 2: 0, 3: 0, 4: 0 };
@@ -97,7 +99,7 @@ class PrismCubeApp {
   private btStatus: BluetoothStatus = {
     supported: typeof navigator !== 'undefined' && 'bluetooth' in navigator,
     connected: false,
-    message: '未连接蓝牙智能魔方（支持三阶 Giiker / 小米 / GAN / 魔域智能魔方体感直连）',
+    message: '未连接蓝牙智能魔方（已完整支持三阶 Giiker 计客 / 小米智能魔方体感直连；GAN / 魔域 GATT 扫描已预留）',
   };
   private btRecentMoves: MultiMoveToken[] = [];
 
@@ -140,6 +142,7 @@ class PrismCubeApp {
     );
 
     this.bindGlobalUI();
+    this.bindLayoutMetricsObserver();
     this.loadCurrentOrderLesson(0);
 
     let prevNow = performance.now();
@@ -150,7 +153,12 @@ class PrismCubeApp {
       const elapsed = now / 1000;
 
       this.rig.update(dt, elapsed);
-      this.holo.update(dt, elapsed);
+      this.holo.update(
+        dt,
+        elapsed,
+        this.sceneMgr.camera.position,
+        this.rig.getFloatOffsetY()
+      );
       this.sceneMgr.render(dt, elapsed);
     };
     requestAnimationFrame(tick);
@@ -158,6 +166,23 @@ class PrismCubeApp {
 
   private get activeCubeModel(): CubeModel | MultiCubeModel {
     return this.order === 3 ? this.cube3 : this.multiCube;
+  }
+
+  /** Dynamically measure topbar & bottom-dock heights so HUD panels never overlap at any screen size */
+  private bindLayoutMetricsObserver(): void {
+    const appEl = document.getElementById('app')!;
+    const topbar = document.querySelector('.topbar') as HTMLElement | null;
+    const dock = document.querySelector('.bottom-dock') as HTMLElement | null;
+    if (!topbar || !dock) return;
+
+    const syncVars = () => {
+      appEl.style.setProperty('--topbar-h', `${topbar.offsetHeight}px`);
+      appEl.style.setProperty('--dock-h', `${dock.offsetHeight}px`);
+    };
+    syncVars();
+    const ro = new ResizeObserver(syncVars);
+    ro.observe(topbar);
+    ro.observe(dock);
   }
 
   // ==========================================================================
@@ -223,6 +248,15 @@ class PrismCubeApp {
       this.sceneMgr.resetView();
     });
 
+    const btnZen = document.getElementById('btnZenToggle')!;
+    btnZen.addEventListener('click', () => {
+      this.zenPanelCollapsed = !this.zenPanelCollapsed;
+      document.getElementById('app')!.classList.toggle('zen-mode', this.zenPanelCollapsed);
+      btnZen.classList.toggle('active', this.zenPanelCollapsed);
+      btnZen.textContent = this.zenPanelCollapsed ? '📋 展开面板' : '👁️ 专注舞台';
+      this.sceneMgr.setLeftPanelCollapsed(this.zenPanelCollapsed);
+    });
+
     document.getElementById('btnQuickUndo')!.addEventListener('click', () => {
       if (this.deviationUndoStack.length > 0) {
         const undoMove = this.deviationUndoStack[this.deviationUndoStack.length - 1];
@@ -273,7 +307,7 @@ class PrismCubeApp {
       document.getElementById('netModal')!.classList.add('hidden');
     });
     document.getElementById('btnNetFromCurrent')!.addEventListener('click', () => {
-      this.netDraft = this.cube3.toFacelets();
+      this.netDraft = this.cube3.normalizeToDefaultOrientation().toFacelets();
       this.renderNetModalContents();
     });
     document.getElementById('btnNetResetSolved')!.addEventListener('click', () => {
@@ -311,6 +345,7 @@ class PrismCubeApp {
       b.classList.toggle('active', Number((b as HTMLElement).dataset.cubeOrder) === nextOrder);
     });
     document.getElementById('pad4x4Group')!.classList.toggle('hidden', nextOrder !== 4);
+    document.getElementById('app')!.classList.toggle('order-4', nextOrder === 4);
     document.getElementById('victoryToast')!.classList.add('hidden');
     this.deviationUndoStack = [];
 
@@ -572,7 +607,7 @@ class PrismCubeApp {
     const spec = MULTI_MOVE_SPECS[token];
     if (!spec) return;
     if (
-      this.order === 3 &&
+      this.order !== 4 &&
       (spec.sliceKind === 'inner_pos' ||
         spec.sliceKind === 'inner_neg' ||
         spec.sliceKind === 'wide_pos' ||
@@ -637,12 +672,26 @@ class PrismCubeApp {
       }
     }
 
+    const layers = resolveSliceLayers(this.order, spec.sliceKind);
+    const avgLayerCoord = layers.reduce((acc, v) => acc + v, 0) / layers.length;
+    const layerOffset = avgLayerCoord * this.rig.getHalfPitch();
+    const isWide = spec.sliceKind === 'wide_pos' || spec.sliceKind === 'wide_neg';
+    const comboBonus = this.appMode === 'dojo' ? Math.min(16, Math.floor(this.dojoCombo / 2)) : 0;
+
     this.rig.enqueueMove(token, {
       onSnap: () => {
         if (isDeviation) {
           this.audio.playDeviationCue();
+          this.rig.emitSnapBurst(spec.axis, layerOffset, 0xf59e0b, 10);
         } else {
           this.audio.playMoveSnap(beatIndex);
+          const sparkColor =
+            beatIndex === 3
+              ? 0xfbbf24
+              : isWide
+                ? 0xe879f9
+                : 0x38bdf8;
+          this.rig.emitSnapBurst(spec.axis, layerOffset, sparkColor, 10 + comboBonus);
         }
       },
     });
@@ -846,13 +895,22 @@ class PrismCubeApp {
   }
 
   private refreshHoloArrowOnly(): void {
-    if (this.hoverPreviewToken) {
-      this.holo.showMoveGuide(this.hoverPreviewToken, false, this.order);
-      return;
-    }
     const isUndo = this.deviationUndoStack.length > 0;
     const nextMove = this.getExpectedNextMove();
-    this.holo.showMoveGuide(nextMove, isUndo, this.order);
+
+    if (this.hoverPreviewToken) {
+      this.holo.showMoveGuide(this.hoverPreviewToken, false, this.order);
+    } else {
+      this.holo.showMoveGuide(nextMove, isUndo, this.order);
+    }
+
+    // Pulse-highlight the expected next tactile pad button to bridge 3D arrow <-> controls
+    document.querySelectorAll('[data-trigger-move]').forEach((el) => {
+      const btn = el as HTMLElement;
+      const matches = nextMove !== null && btn.dataset.triggerMove === nextMove;
+      btn.classList.toggle('expected-next', matches && !isUndo);
+      btn.classList.toggle('expected-undo', matches && isUndo);
+    });
   }
 
   private refreshVisualGuides(): void {
@@ -947,11 +1005,14 @@ class PrismCubeApp {
 
     if (this.appMode === 'dojo') {
       const drill = DOJO_DRILLS_BY_ORDER[this.order][this.drillIdxByOrder[this.order]];
-      titleEl.textContent = `🎵 ${this.order}阶律动道场 · ${drill.name}`;
-      labels = drill.beatLabels.slice(0, 10);
       const total = drill.cycleMoves.length * drill.totalCycles;
+      const stepInCycle = this.dojoCursor % drill.cycleMoves.length;
+      const windowSize = 8;
+      const windowStart = Math.floor(stepInCycle / windowSize) * windowSize;
+      titleEl.textContent = `🎵 ${this.order}阶律动道场 · ${drill.name}`;
+      labels = drill.beatLabels.slice(windowStart, windowStart + windowSize);
       if (this.dojoCursor < total) {
-        activeIdx = (this.dojoCursor % drill.cycleMoves.length) % labels.length;
+        activeIdx = stepInCycle - windowStart;
       }
     } else if (this.appMode === 'academy') {
       const fixedMoves: MultiMoveToken[] | undefined =
@@ -1560,7 +1621,7 @@ class PrismCubeApp {
         <h3 class="mission-title">蓝牙智能魔方直连舱</h3>
         <p class="mission-desc">${this.btStatus.message}</p>
         <div class="mnemonic-callout">
-          支持协议：Giiker 计客魔方 / 小米智能魔方（含实时 XOR 解密）及 GAN / 魔域 GATT 广播接入。连接后拧动现实魔方即刻触发 3D 全息护盾与和弦判定！
+          支持协议：已完整支持 Giiker 计客魔方 / 小米智能魔方（含实时查表解密与黄顶白底坐标系自动对齐），同时预留 GAN / 魔域 GATT 服务扫描。请按“黄顶白底绿前”握持真魔方即可实时同步！
         </div>
         <div class="panel-btn-row">
           ${
@@ -1630,7 +1691,7 @@ class PrismCubeApp {
     });
 
     panel.querySelector('#btnOpenNetModal')?.addEventListener('click', () => {
-      this.netDraft = this.cube3.toFacelets();
+      this.netDraft = this.cube3.normalizeToDefaultOrientation().toFacelets();
       this.renderNetModalContents();
       document.getElementById('netModal')!.classList.remove('hidden');
     });

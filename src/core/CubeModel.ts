@@ -328,6 +328,46 @@ export class CubeModel {
     return true;
   }
 
+  /**
+   * Return a rigidly rotated clone oriented to DEFAULT_FACE_COLORS
+   * (U='Y', D='W', F='G', B='B', R='O', L='R') using only whole-cube rotations.
+   */
+  public normalizeToDefaultOrientation(): CubeModel {
+    const copy = this.clone();
+    const wFace = copy.findCenterFace('W');
+    if (wFace === 'U') copy.applyMove('z2');
+    else if (wFace === 'F') copy.applyMove("x'");
+    else if (wFace === 'B') copy.applyMove('x');
+    else if (wFace === 'R') copy.applyMove('z');
+    else if (wFace === 'L') copy.applyMove("z'");
+
+    const gFace = copy.findCenterFace('G');
+    if (gFace === 'R') copy.applyMove('y');
+    else if (gFace === 'L') copy.applyMove("y'");
+    else if (gFace === 'B') copy.applyMove('y2');
+    return copy;
+  }
+
+  /** Verify whether a 6-face center assignment is a rigid 3D rotation of the standard WCA color scheme */
+  public static isValidWcaCenterScheme(centerMap: Record<FaceName, CubeColor>): boolean {
+    const uniqueCenters = new Set(Object.values(centerMap));
+    if (uniqueCenters.size !== 6) return false;
+    const preRotations: Array<MoveToken | null> = [null, 'x', "x'", 'x2', 'z', "z'"];
+    const yRotations: Array<MoveToken | null> = [null, 'y', "y'", 'y2'];
+    for (const pre of preRotations) {
+      for (const yr of yRotations) {
+        const ref = new CubeModel();
+        if (pre) ref.applyMove(pre);
+        if (yr) ref.applyMove(yr);
+        const matches = (['U', 'D', 'F', 'B', 'R', 'L'] as FaceName[]).every(
+          (f) => ref.getCenterColor(f) === centerMap[f]
+        );
+        if (matches) return true;
+      }
+    }
+    return false;
+  }
+
   /** Generate a clean WCA-style random scramble sequence */
   public static generateScramble(length = 18): MoveToken[] {
     const faces: Array<{ axis: Axis; tokens: MoveToken[] }> = [
@@ -395,6 +435,14 @@ export class CubeModel {
     const uniqueCenters = new Set(Object.values(centerMap));
     if (uniqueCenters.size !== 6) {
       return { validation: { valid: false, error: '6 个中心块颜色不能重复，请按真魔方核对中心色' } };
+    }
+    if (!CubeModel.isValidWcaCenterScheme(centerMap)) {
+      return {
+        validation: {
+          valid: false,
+          error: '6 个中心块的相对位置或左右手性与标准 WCA 魔方不一致（黄白/绿蓝/橙红必须相对，且黄顶绿前时右面必为橙色）',
+        },
+      };
     }
 
     const ref = new CubeModel();

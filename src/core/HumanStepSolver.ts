@@ -795,7 +795,8 @@ function getUnsolvedYellowCornerIds(c: CubeModel): string[] {
 
 /**
  * When cube is inverted (White center on U, Yellow center on D) during Stage 7b:
- * verify that the 4 yellow corners are in the D layer (y === -1) and all 4 middle edges (y === 0) are solved!
+ * verify that the 4 yellow corners are seated on D AND that executing the Stage 7b
+ * inverted twist sequence actually resolves the entire cube (including upper two layers!).
  */
 function isReadyForInvertedFinalTwist(c: CubeModel): boolean {
   if (c.getCenterColor('U') !== 'W' || c.getCenterColor('D') !== 'Y') return false;
@@ -818,7 +819,17 @@ function isReadyForInvertedFinalTwist(c: CubeModel): boolean {
       return false;
     }
   }
-  return true;
+
+  // Simulation proof: confirm the upper two layers are genuinely solved (or in a valid mid-twist cycle)
+  // so that Stage 7b moves will 100% converge to a fully solved cube!
+  const sim = c.clone();
+  for (let step = 0; step < 16; step++) {
+    if (sim.isSolved()) return true;
+    const hint = nextInvertedFinalTwistStep(sim);
+    if (hint.moves.length === 0) break;
+    sim.applyFormula(hint.moves);
+  }
+  return sim.isSolved();
 }
 
 function nextInvertedFinalTwistStep(cube: CubeModel): PedagogicalHint {

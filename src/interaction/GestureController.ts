@@ -140,6 +140,17 @@ export class GestureController {
     this.ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(this.ndc, this.sceneMgr.camera);
+    // If an animation is mid-flight and the pointer ray aims at the cube volume,
+    // settle pending turns first so raycast normals and cubie grid coords stay 100% consistent!
+    if (this.rig.isBusy()) {
+      const cubeBound = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 2.85);
+      if (this.raycaster.ray.intersectsSphere(cubeBound)) {
+        this.rig.flushPendingTurns();
+      } else {
+        return null;
+      }
+    }
+
     const hits = this.raycaster.intersectObjects(this.rig.getInteractableMeshes(), false);
     if (hits.length === 0) return null;
 

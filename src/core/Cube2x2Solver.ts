@@ -53,14 +53,13 @@ export function evaluate2x2Stages(cube: MultiCubeModel): {
     };
   }
 
-  // Check if any rotation around Y has DFL anchored with D==='W'
-  const ref = deduce2x2ReferenceFromDFL(cube);
+  // Deduce best consistent bottom reference from ANY bottom corner with D==='W' (not just DFL!)
+  const ref = deduceBestBottomReference(cube);
   if (!ref) {
-    // Check if ALL 4 bottom corners have D==='W' and matching side colors (even if rotated)
     return {
       anchorReady: false,
       bottomWhiteSolvedCount: 0,
-      isFirstLayerSolved: isAnyLayerUniformAndSideMatched(cube, 'W'),
+      isFirstLayerSolved: isBottomLayerUniformAndSideMatched(cube, 'W'),
       isFullSolved: false,
     };
   }
@@ -87,7 +86,7 @@ export function evaluate2x2Stages(cube: MultiCubeModel): {
   };
 }
 
-function isAnyLayerUniformAndSideMatched(cube: MultiCubeModel, targetCol: CubeColor): boolean {
+function isBottomLayerUniformAndSideMatched(cube: MultiCubeModel, targetCol: CubeColor): boolean {
   const fl = cube.toFacelets();
   // Check D face
   if (fl.D.every((c) => c === targetCol)) {
@@ -114,7 +113,7 @@ export function getNext2x2PedagogicalHint(
   goal: Goal2x2 = 'full_solve_2x2'
 ): Hint2x2 | null {
   if (goal === 'full_solve_2x2' && cube.isSolved()) return null;
-  if (goal === 'first_layer_2x2' && isAnyLayerUniformAndSideMatched(cube, 'W')) return null;
+  if (goal === 'first_layer_2x2' && isBottomLayerUniformAndSideMatched(cube, 'W')) return null;
 
   // Check if we are currently in inverted final twist stage (White top layer intact, Yellow corners on D!)
   if (goal === 'full_solve_2x2' && isReadyFor2x2InvertedTwist(cube)) {
@@ -152,7 +151,7 @@ export function getNext2x2PedagogicalHint(
   }
 
   // Step 2: At least one bottom corner is anchored! Solve remaining 3 bottom white corners!
-  if (!isAnyLayerUniformAndSideMatched(cube, 'W')) {
+  if (!isBottomLayerUniformAndSideMatched(cube, 'W')) {
     return next2x2FirstLayerCornerStep(cube);
   }
 
@@ -495,7 +494,18 @@ function isReadyFor2x2InvertedTwist(cube: MultiCubeModel): boolean {
       getSidePair(1, -1).includes(b) && getSidePair(1, -1).includes(r) &&
       getSidePair(-1, -1).includes(b) && getSidePair(-1, -1).includes(l) &&
       getSidePair(-1, 1).includes(f) && getSidePair(-1, 1).includes(l);
-    if (ok) return true;
+    if (ok) {
+      // Simulation proof: confirm the top White layer is genuinely solved (or in a valid mid-twist cycle)
+      // so the inverted twist sequence will 100% converge to a solved 2x2 cube!
+      const sim = cube.clone();
+      for (let step = 0; step < 16; step++) {
+        if (sim.isSolved()) return true;
+        const hint = next2x2InvertedTwistStep(sim);
+        if (hint.moves.length === 0) break;
+        sim.applyFormula(hint.moves);
+      }
+      return sim.isSolved();
+    }
   }
   return false;
 }
