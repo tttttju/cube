@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>棱镜魔方 PRISM CUBE · 3D 全息磁力魔方学院</title>
+  </head>
+  <body>
+    <div id="app">
+      <!-- Fullscreen 3D WebGL Viewport -->
+      <div id="viewport"></div>
+
+      <!-- Top Holographic Navigation Header -->
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-icon">💠</span>
+          <div>
+            <div class="brand-title">棱镜魔方 · PRISM CUBE</div>
+            <div class="brand-sub">全息空间降噪 ×「上·勾·下·回」律动学院</div>
+          </div>
+        </div>
+
+        <nav class="mode-nav" id="modeNav">
+          <button class="nav-tab active" data-app-mode="academy">🎓 星轨学院 (闯关)</button>
+          <button class="nav-tab" data-app-mode="dojo">🎵 律动道场 (肌肉记忆)</button>
+          <button class="nav-tab" data-app-mode="companion">🔗 真魔方联动急救舱</button>
+        </nav>
+
+        <div class="top-tools">
+          <button class="tool-chip" id="btnFocusCycle" title="切换 X-Ray 聚光灯视觉降噪强度">
+            🔦 聚光降噪
+          </button>
+          <button class="tool-chip active" id="btnMirrorToggle" title="显示/隐藏左后底三面悬浮全息窥镜">
+            🪞 全息后视镜
+          </button>
+          <button class="tool-chip" id="btnKeyMode" title="切换直觉字母键位与竞速盲打键位">
+            ⌨️ 键位：直觉(R/U/F)
+          </button>
+          <button class="tool-chip active" id="btnAudioToggle" title="开关程序化磁吸咔哒声与四拍和弦">
+            🔊 磁吸和弦
+          </button>
+          <button class="tool-chip" id="btnResetCamera" title="回正黄金 35° 教学基准视角">
+            🧭 回正视角
+          </button>
+        </div>
+      </header>
+
+      <!-- Left Mission / Mode Control Panel -->
+      <aside class="left-panel" id="leftPanel">
+        <!-- Populated dynamically by UI controller based on active mode -->
+      </aside>
+
+      <!-- Floating Top-Center Holographic Prompt & Shield Status Banner -->
+      <div class="center-hud">
+        <div class="front-anchor-pill" id="frontAnchorPill">
+          <span class="anchor-dot" id="frontAnchorDot"></span>
+          <span id="frontAnchorText">当前正面锚点：绿色中心 · 黄金视角就绪</span>
+        </div>
+        <div class="shield-banner hidden" id="shieldBanner">
+          🛡️ 底层白十字保护盾：完好锁定
+        </div>
+        <div class="deviation-alert hidden" id="deviationAlert">
+          <span id="deviationText">⚠️ 刚才这步偏离了轨迹！跟随琥珀色光环退回正轨</span>
+          <button class="mini-undo-btn" id="btnQuickUndo">↩ 一键退回正轨</button>
+        </div>
+      </div>
+
+      <!-- Bottom Tactile Move & Rhythm Dock -->
+      <footer class="bottom-dock">
+        <div class="rhythm-strip" id="rhythmStrip">
+          <div class="rhythm-label" id="rhythmTitle">核心四拍触发器 · 右手「上·勾·下·回」</div>
+          <div class="beat-pills" id="beatPills">
+            <span class="beat-pill" data-beat-idx="0">1. 上 (R)</span>
+            <span class="beat-pill" data-beat-idx="1">2. 勾 (U)</span>
+            <span class="beat-pill" data-beat-idx="2">3. 下 (R')</span>
+            <span class="beat-pill" data-beat-idx="3">4. 回 (U')</span>
+          </div>
+          <div class="dock-quick-actions">
+            <button class="cta-step-btn" id="btnAutoStep" title="让 3D 全息魔方自动演示当前提示动作">
+              ▶ 演示提示步
+            </button>
+            <button class="ghost-step-btn" id="btnPeekHint" title="在盲打考核中临时瞄一眼下一步">
+              💡 瞄一眼提示
+            </button>
+          </div>
+        </div>
+
+        <div class="tactile-pad" id="tactilePad">
+          <div class="pad-group">
+            <span class="pad-caption">右手黄金工位</span>
+            <div class="pad-row">
+              <button class="pad-key primary-trigger" data-trigger-move="R">上 R</button>
+              <button class="pad-key primary-trigger" data-trigger-move="U">勾 U</button>
+              <button class="pad-key primary-trigger" data-trigger-move="R'">下 R'</button>
+              <button class="pad-key primary-trigger" data-trigger-move="U'">回 U'</button>
+            </div>
+          </div>
+          <div class="pad-group">
+            <span class="pad-caption">左手镜像 & 前底门</span>
+            <div class="pad-row">
+              <button class="pad-key" data-trigger-move="L'">左上 L'</button>
+              <button class="pad-key" data-trigger-move="L">左下 L</button>
+              <button class="pad-key" data-trigger-move="F">关门 F</button>
+              <button class="pad-key" data-trigger-move="F'">开门 F'</button>
+              <button class="pad-key" data-trigger-move="D">底右 D</button>
+              <button class="pad-key" data-trigger-move="D'">底左 D'</button>
+            </div>
+          </div>
+          <div class="pad-group">
+            <span class="pad-caption">整颗换面</span>
+            <div class="pad-row">
+              <button class="pad-key orient-key" data-trigger-move="y">左转换右面 y</button>
+              <button class="pad-key orient-key" data-trigger-move="y'">右转换左面 y'</button>
+              <button class="pad-key orient-key" data-trigger-move="z2">上下倒置 z2</button>
+            </div>
+          </div>
+        </div>
+      </footer>
+
+      <!-- Modal for 54-Sticker Real-Cube Net Cloner -->
+      <div class="modal-backdrop hidden" id="netModal">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div>
+              <h2>🎨 真魔方 54 格展开图 1:1 克隆急救台</h2>
+              <p>请将手里真魔方按【<strong>黄心朝上 · 白心朝下 · 绿心朝自己</strong>】拿稳（此时右心必为橙色、左心必为红色），点选下方色盘涂抹对应格：</p>
+            </div>
+            <button class="close-btn" id="btnCloseNetModal">✕</button>
+          </div>
+
+          <div class="net-workspace">
+            <div class="cube-net-grid" id="cubeNetGrid"></div>
+
+            <div class="palette-sidebar">
+              <div class="palette-title">选择画笔颜色（每种颜色需满 9 格）</div>
+              <div class="palette-list" id="paletteList"></div>
+
+              <div class="net-validation-box" id="netValidationBox">
+                状态就绪：中心块已锁定防填错
+              </div>
+
+              <div class="net-actions">
+                <button class="secondary-action-btn" id="btnNetFromCurrent">📥 读取当前 3D 魔方状态</button>
+                <button class="secondary-action-btn" id="btnNetResetSolved">✨ 重置为还原态再微调</button>
+                <button class="primary-action-btn" id="btnNetApplyClone">🚀 校验并克隆至 3D 全息跟拧</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Toast Celebration Banner -->
+      <div class="victory-toast hidden" id="victoryToast">
+        <div class="toast-icon">🏆</div>
+        <div>
+          <div class="toast-title" id="victoryTitle">章节突破！</div>
+          <div class="toast-desc" id="victoryDesc">肌肉记忆已同步</div>
+        </div>
+        <button class="toast-next-btn" id="btnToastNext">下一课 ▶</button>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

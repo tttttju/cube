@@ -1,0 +1,21 @@
+{
+  "name": "prism-cube",
+  "version": "0.1.0",
+  "private": true,
+  "description": "《棱镜魔方 · PRISM CUBE》3D 全息磁力魔方交互教学与律动闯关游戏",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "node --experimental-strip-types scripts/runTests.ts"
+  },
+  "dependencies": {
+    "three": "^0.172.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.172.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  }
+}
