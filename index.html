@@ -2,7 +2,11 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="棱镜魔方" />
+    <meta name="theme-color" content="#060a13" />
     <title>棱镜魔方 PRISM CUBE · 2阶/3阶/4阶全息磁力魔方学院</title>
   </head>
   <body>
@@ -110,6 +114,7 @@
           <div class="pad-group hidden" id="pad4x4Group">
             <span class="pad-caption" style="color:#e879f9;">四阶宽/内层</span>
             <div class="pad-row">
+              <button class="pad-key wide-toggle-key" id="btnWideSwipeToggle" title="触控平板开关：开启后单指在魔方上滑动直接触发双层宽转(Rw/Uw)">滑双层:关</button>
               <button class="pad-key wide-key" data-trigger-move="Rw">双上 Rw</button>
               <button class="pad-key wide-key" data-trigger-move="Rw'">双下 Rw'</button>
               <button class="pad-key wide-key" data-trigger-move="Uw">双顶左 Uw</button>

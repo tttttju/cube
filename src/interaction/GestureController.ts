@@ -11,21 +11,34 @@ export interface GestureCallbacks {
 }
 
 /**
- * Multi-Order (2x2 / 3x3 / 4x4) 3D Surface Swipe-to-Turn + Orbit Camera Controller:
- * - Drag starting on any cubie face -> projects perpendicular rotation tangent vectors
- *   onto 2D screen space and matches exact outer slice, inner 4x4 slice (`r/u/f/l/d/b`),
- *   wide 2-layer turn (`Rw/Uw/...` when holding Shift!), or 3x3 middle-band whole-cube rotation!
+ * Multi-Order (2x2 / 3x3 / 4x4) Desktop + iPad/Touch 3D Surface Swipe & Multi-Touch Controller:
+ * - Single-finger drag on any cubie face -> resolves outer slice, inner 4x4 slice, wide 2-layer turn
+ *   (via Shift key OR touch `wideSwipeEnabled` toggle), or 3x3 middle-band whole-cube rotation.
+ * - Single-finger drag on background -> smooth spherical camera orbit.
+ * - Two-finger pinch on iPad / touchscreens -> smooth zoom + gentle two-finger orbit, safely
+ *   cancelling accidental single-finger cube swipes so palm/pinch touches never misfire turns!
  */
 export class GestureController {
+  public wideSwipeEnabled = false;
+
   private raycaster = new THREE.Raycaster();
   private ndc = new THREE.Vector2();
 
-  private mode: 'none' | 'orbit' | 'cube_pending' | 'cube_swiped' = 'none';
+  private mode: 'none' | 'orbit' | 'cube_pending' | 'cube_swiped' | 'pinch' = 'none';
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private primaryPointerId: number | null = null;
+  private primaryPointerType = 'mouse';
+
   private startX = 0;
   private startY = 0;
   private prevX = 0;
   private prevY = 0;
   private shiftHeld = false;
+
+  // Two-finger pinch state
+  private prevPinchDist = 0;
+  private prevPinchMidX = 0;
+  private prevPinchMidY = 0;
 
   private hitPointWorld = new THREE.Vector3();
   private hitNormalWorld = new THREE.Vector3();
@@ -41,11 +54,51 @@ export class GestureController {
     this.bindEvents();
   }
 
+  private getPinchMetrics(): { dist: number; midX: number; midY: number } | null {
+    if (this.activePointers.size < 2) return null;
+    const pts = Array.from(this.activePointers.values());
+    const a = pts[0];
+    const b = pts[1];
+    return {
+      dist: Math.hypot(b.x - a.x, b.y - a.y),
+      midX: (a.x + b.x) * 0.5,
+      midY: (a.y + b.y) * 0.5,
+    };
+  }
+
   private bindEvents(): void {
     this.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
 
+    // Prevent iPadOS Safari native page pinch-zoom inside the 3D viewport
+    const blockSafariGesture = (e: Event) => e.preventDefault();
+    this.domElement.addEventListener('gesturestart', blockSafariGesture, { passive: false });
+    this.domElement.addEventListener('gesturechange', blockSafariGesture, { passive: false });
+    this.domElement.addEventListener('gestureend', blockSafariGesture, { passive: false });
+
     this.domElement.addEventListener('pointerdown', (e) => {
-      this.domElement.setPointerCapture(e.pointerId);
+      try {
+        this.domElement.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore capture failure on synthetic/cancelled pointers
+      }
+
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+      // Transition cleanly into two-finger pinch-to-zoom without triggering a misfired cube turn!
+      if (this.activePointers.size >= 2) {
+        const metrics = this.getPinchMetrics();
+        if (metrics) {
+          this.mode = 'pinch';
+          this.primaryPointerId = null;
+          this.prevPinchDist = metrics.dist;
+          this.prevPinchMidX = metrics.midX;
+          this.prevPinchMidY = metrics.midY;
+        }
+        return;
+      }
+
+      this.primaryPointerId = e.pointerId;
+      this.primaryPointerType = e.pointerType || 'mouse';
       this.startX = e.clientX;
       this.startY = e.clientY;
       this.prevX = e.clientX;
@@ -70,7 +123,31 @@ export class GestureController {
     });
 
     this.domElement.addEventListener('pointermove', (e) => {
-      if (this.mode === 'none') return;
+      if (this.activePointers.has(e.pointerId)) {
+        this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+
+      if (this.mode === 'pinch') {
+        const metrics = this.getPinchMetrics();
+        if (!metrics) return;
+        const distDelta = metrics.dist - this.prevPinchDist;
+        const midDx = metrics.midX - this.prevPinchMidX;
+        const midDy = metrics.midY - this.prevPinchMidY;
+
+        this.prevPinchDist = metrics.dist;
+        this.prevPinchMidX = metrics.midX;
+        this.prevPinchMidY = metrics.midY;
+
+        if (Math.abs(distDelta) > 0.5) {
+          this.sceneMgr.zoomBy(-distDelta * 3.4);
+        }
+        if (Math.hypot(midDx, midDy) > 0.5) {
+          this.sceneMgr.orbitBy(midDx * 0.72, midDy * 0.72);
+        }
+        return;
+      }
+
+      if (this.mode === 'none' || e.pointerId !== this.primaryPointerId) return;
 
       if (this.mode === 'orbit') {
         const dx = e.clientX - this.prevX;
@@ -85,9 +162,11 @@ export class GestureController {
         const totalDx = e.clientX - this.startX;
         const totalDy = e.clientY - this.startY;
         const dist = Math.hypot(totalDx, totalDy);
-        if (dist >= 15) {
+        const swipeThreshold = this.primaryPointerType === 'touch' ? 18 : 15;
+        if (dist >= swipeThreshold) {
           this.mode = 'cube_swiped';
-          const move = this.resolveSliceMoveFromSwipe(totalDx, totalDy, e.shiftKey || this.shiftHeld);
+          const useWide = e.shiftKey || this.shiftHeld || this.wideSwipeEnabled;
+          const move = this.resolveSliceMoveFromSwipe(totalDx, totalDy, useWide);
           if (move) {
             this.callbacks.onMove(move);
           }
@@ -96,19 +175,41 @@ export class GestureController {
     });
 
     const endGesture = (e: PointerEvent) => {
+      this.activePointers.delete(e.pointerId);
+
+      if (this.mode === 'pinch') {
+        if (this.activePointers.size < 2) {
+          this.mode = 'none';
+          this.primaryPointerId = null;
+          this.sceneMgr.onOrbitRelease();
+        }
+        return;
+      }
+
+      if (e.pointerId !== this.primaryPointerId) return;
+
       if (this.mode === 'cube_pending') {
         const dist = Math.hypot(e.clientX - this.startX, e.clientY - this.startY);
-        if (dist < 10 && this.hitCubieId) {
+        const tapTolerance = this.primaryPointerType === 'touch' ? 14 : 10;
+        if (dist < tapTolerance && this.hitCubieId) {
           this.callbacks.onCubieClick?.(this.hitCubieId);
         }
       } else if (this.mode === 'orbit') {
         this.sceneMgr.onOrbitRelease();
       }
       this.mode = 'none';
+      this.primaryPointerId = null;
     };
 
     this.domElement.addEventListener('pointerup', endGesture);
     this.domElement.addEventListener('pointercancel', endGesture);
+    this.domElement.addEventListener('lostpointercapture', (e) => {
+      this.activePointers.delete(e.pointerId);
+      if (e.pointerId === this.primaryPointerId) {
+        this.mode = 'none';
+        this.primaryPointerId = null;
+      }
+    });
 
     this.domElement.addEventListener('dblclick', (e) => {
       if (!this.pickCubie(e.clientX, e.clientY)) {

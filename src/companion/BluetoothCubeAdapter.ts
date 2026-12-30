@@ -89,7 +89,7 @@ export class BluetoothCubeAdapter {
       this.onStatusChange({
         supported: false,
         connected: false,
-        message: '当前浏览器环境未开启 WebBluetooth（建议使用 Chrome / Edge 桌面或安卓版连接蓝牙魔方）',
+        message: '当前浏览器未开启 WebBluetooth（iPadOS Safari 暂不支持，可在桌面/安卓 Chrome，或 iPad 端使用 Bluefy 浏览器连接蓝牙魔方）',
       });
       return;
     }

@@ -60,9 +60,11 @@ class PrismCubeApp {
   private sceneMgr: SceneManager;
   private rig: CubeRig;
   private holo: HoloOverlays;
+  private gesture: GestureController;
   private audio = new SynthAudio();
   private keyboard: KeyboardController;
   private btAdapter: BluetoothCubeAdapter;
+  private syncLayoutMetrics: (immediate?: boolean) => void = () => {};
 
   private appMode: AppMode = 'academy';
   private focusOverride: FocusVisualLevel | null = null;
@@ -118,7 +120,7 @@ class PrismCubeApp {
     this.sceneMgr.scene.add(this.rig.root);
     this.sceneMgr.scene.add(this.holo.root);
 
-    new GestureController(viewport, this.sceneMgr, this.rig, {
+    this.gesture = new GestureController(viewport, this.sceneMgr, this.rig, {
       onMove: (tok) => this.handleUserMove(tok),
       onCubieClick: (cubieId) => this.handleCubieClick(cubieId),
     });
@@ -168,21 +170,40 @@ class PrismCubeApp {
     return this.order === 3 ? this.cube3 : this.multiCube;
   }
 
-  /** Dynamically measure topbar & bottom-dock heights so HUD panels never overlap at any screen size */
+  /** Dynamically measure topbar, left-panel & bottom-dock so HUD never overlaps and 3D cube centers cleanly */
   private bindLayoutMetricsObserver(): void {
     const appEl = document.getElementById('app')!;
     const topbar = document.querySelector('.topbar') as HTMLElement | null;
     const dock = document.querySelector('.bottom-dock') as HTMLElement | null;
+    const leftPanel = document.getElementById('leftPanel');
     if (!topbar || !dock) return;
 
-    const syncVars = () => {
+    this.syncLayoutMetrics = (immediate = false) => {
       appEl.style.setProperty('--topbar-h', `${topbar.offsetHeight}px`);
       appEl.style.setProperty('--dock-h', `${dock.offsetHeight}px`);
+
+      const topbarBottom = topbar.getBoundingClientRect().bottom;
+      const dockTop = dock.getBoundingClientRect().top;
+      const bottomInset = Math.max(0, window.innerHeight - dockTop);
+      const isPortraitStacked = window.innerWidth <= 900;
+
+      if (this.zenPanelCollapsed || !leftPanel) {
+        this.sceneMgr.setStageInsets(0, topbarBottom, bottomInset, immediate);
+      } else if (isPortraitStacked) {
+        const panelBottom = leftPanel.getBoundingClientRect().bottom;
+        this.sceneMgr.setStageInsets(0, Math.max(topbarBottom, panelBottom), bottomInset, immediate);
+      } else {
+        const panelRight = leftPanel.getBoundingClientRect().right;
+        this.sceneMgr.setStageInsets(panelRight, topbarBottom, bottomInset, immediate);
+      }
     };
-    syncVars();
-    const ro = new ResizeObserver(syncVars);
+
+    this.syncLayoutMetrics(true);
+    const ro = new ResizeObserver(() => this.syncLayoutMetrics(false));
     ro.observe(topbar);
     ro.observe(dock);
+    if (leftPanel) ro.observe(leftPanel);
+    window.addEventListener('resize', () => this.syncLayoutMetrics(true));
   }
 
   // ==========================================================================
@@ -254,7 +275,14 @@ class PrismCubeApp {
       document.getElementById('app')!.classList.toggle('zen-mode', this.zenPanelCollapsed);
       btnZen.classList.toggle('active', this.zenPanelCollapsed);
       btnZen.textContent = this.zenPanelCollapsed ? '📋 展开面板' : '👁️ 专注舞台';
-      this.sceneMgr.setLeftPanelCollapsed(this.zenPanelCollapsed);
+      this.syncLayoutMetrics();
+    });
+
+    const btnWideSwipe = document.getElementById('btnWideSwipeToggle');
+    btnWideSwipe?.addEventListener('click', () => {
+      this.gesture.wideSwipeEnabled = !this.gesture.wideSwipeEnabled;
+      btnWideSwipe.classList.toggle('active', this.gesture.wideSwipeEnabled);
+      btnWideSwipe.textContent = this.gesture.wideSwipeEnabled ? '滑双层:开' : '滑双层:关';
     });
 
     document.getElementById('btnQuickUndo')!.addEventListener('click', () => {
@@ -275,16 +303,18 @@ class PrismCubeApp {
       this.renderLeftPanel();
     });
 
-    // Bottom Tactile Move Pad
+    // Bottom Tactile Move Pad (mouse-only hover preview prevents stuck arrows on iPad touch taps!)
     document.querySelectorAll('[data-trigger-move]').forEach((el) => {
       const btn = el as HTMLButtonElement;
       const tok = btn.dataset.triggerMove as MultiMoveToken;
       btn.addEventListener('click', () => this.handleUserMove(tok));
-      btn.addEventListener('pointerenter', () => {
+      btn.addEventListener('pointerenter', (e) => {
+        if (e.pointerType !== 'mouse') return;
         this.hoverPreviewToken = tok;
         this.refreshHoloArrowOnly();
       });
-      btn.addEventListener('pointerleave', () => {
+      btn.addEventListener('pointerleave', (e) => {
+        if (e.pointerType !== 'mouse') return;
         if (this.hoverPreviewToken === tok) {
           this.hoverPreviewToken = null;
           this.refreshHoloArrowOnly();
@@ -346,6 +376,15 @@ class PrismCubeApp {
     });
     document.getElementById('pad4x4Group')!.classList.toggle('hidden', nextOrder !== 4);
     document.getElementById('app')!.classList.toggle('order-4', nextOrder === 4);
+    if (nextOrder !== 4 && this.gesture.wideSwipeEnabled) {
+      this.gesture.wideSwipeEnabled = false;
+      const btnWideSwipe = document.getElementById('btnWideSwipeToggle');
+      if (btnWideSwipe) {
+        btnWideSwipe.classList.remove('active');
+        btnWideSwipe.textContent = '滑双层:关';
+      }
+    }
+    requestAnimationFrame(() => this.syncLayoutMetrics());
     document.getElementById('victoryToast')!.classList.add('hidden');
     this.deviationUndoStack = [];
 
@@ -1035,8 +1074,8 @@ class PrismCubeApp {
       } else {
         titleEl.textContent =
           this.order === 4
-            ? '四阶操控提示：外层直接滑色块 · 内层滑中间两列 · 按住 Shift 滑或点粉色键触发双层宽转(Rw/Uw)'
-            : '自由操控态 · 直接在魔方色块上按住滑动，或使用键盘 / 下方按钮';
+            ? '四阶操控：单指滑外/内层 · 打开「滑双层」或按 Shift 滑触发宽转(Rw/Uw) · 双指捏合缩放'
+            : '自由操控：单指滑色块转层 · 拖空白处转视角 · 双指捏合缩放';
       }
     } else if (this.activeHint) {
       titleEl.textContent = `真魔方跟拧导航 (${this.hintSubCursor + 1}/${this.activeHint.moves.length})`;

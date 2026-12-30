@@ -20,23 +20,33 @@ export class SceneManager {
   private currentSph = { ...this.defaultSph };
   public autoMagneticSnap = false;
 
-  // Smooth horizontal optical offset for left-panel <-> Zen showcase transition
+  // Dynamic HUD stage insets for exact optical centering on Desktop, iPad Landscape & Portrait
   private viewportW = 1280;
   private viewportH = 720;
-  private leftPanelCollapsed = false;
-  private currentOffsetX = -172;
-  private targetOffsetX = -172;
-  private currentOffsetY = 24;
-  private targetOffsetY = 24;
+  private stageLeftInset = 360;
+  private stageTopInset = 76;
+  private stageBottomInset = 132;
+  private currentOffsetX = -180;
+  private targetOffsetX = -180;
+  private currentOffsetY = 28;
+  private targetOffsetY = 28;
+  private wasPortrait = false;
 
   constructor(private container: HTMLElement) {
     const w = Math.max(320, container.clientWidth);
     const h = Math.max(240, container.clientHeight);
     this.viewportW = w;
     this.viewportH = h;
+    this.wasPortrait = w / h < 0.9;
+    this.stageLeftInset = w <= 900 ? 0 : 350;
+    this.stageTopInset = w <= 900 ? Math.round(h * 0.34) : 76;
+
+    const initRadius = this.getDefaultRadius(w, h);
+    this.targetSph.radius = initRadius;
+    this.currentSph.radius = initRadius;
 
     this.camera = new THREE.PerspectiveCamera(36, w / h, 0.1, 140);
-    this.computeTargetOpticalOffset(w, h);
+    this.recomputeOpticalOffset();
     this.currentOffsetX = this.targetOffsetX;
     this.currentOffsetY = this.targetOffsetY;
     this.applyOpticalOffsetNow();
@@ -254,9 +264,35 @@ export class SceneManager {
     this.scene.add(this.starFieldCyan, this.starFieldGold);
   }
 
-  public setLeftPanelCollapsed(collapsed: boolean): void {
-    this.leftPanelCollapsed = collapsed;
-    this.computeTargetOpticalOffset(this.viewportW, this.viewportH);
+  private getDefaultRadius(w: number, h: number): number {
+    const aspect = w / Math.max(1, h);
+    if (aspect < 0.9) {
+      // Portrait iPad / mobile: pull camera back so horizontal cube + mirrors fit cleanly
+      return Math.min(17.2, Math.max(14.4, 11.4 / Math.max(0.62, aspect)));
+    }
+    if (h < 840) {
+      // Compact landscape (e.g. iPad 1024x768 / 1180x820): slightly wider framing for HUD breathing room
+      return 13.6;
+    }
+    return this.defaultSph.radius;
+  }
+
+  /** Update exact pixel areas occupied by HUD panels so the 3D cube centers in the remaining open stage */
+  public setStageInsets(
+    leftInset: number,
+    topInset: number,
+    bottomInset: number,
+    immediate = false
+  ): void {
+    this.stageLeftInset = Math.max(0, leftInset);
+    this.stageTopInset = Math.max(0, topInset);
+    this.stageBottomInset = Math.max(0, bottomInset);
+    this.recomputeOpticalOffset();
+    if (immediate) {
+      this.currentOffsetX = this.targetOffsetX;
+      this.currentOffsetY = this.targetOffsetY;
+      this.applyOpticalOffsetNow();
+    }
   }
 
   public orbitBy(deltaX: number, deltaY: number): void {
@@ -268,13 +304,13 @@ export class SceneManager {
   }
 
   public zoomBy(delta: number): void {
-    this.targetSph.radius = Math.max(6.8, Math.min(14.5, this.targetSph.radius + delta * 0.006));
+    this.targetSph.radius = Math.max(6.8, Math.min(21.5, this.targetSph.radius + delta * 0.006));
   }
 
   public resetView(): void {
     this.targetSph.theta = this.defaultSph.theta;
     this.targetSph.phi = this.defaultSph.phi;
-    this.targetSph.radius = this.defaultSph.radius;
+    this.targetSph.radius = this.getDefaultRadius(this.viewportW, this.viewportH);
   }
 
   public onOrbitRelease(): void {
@@ -293,18 +329,17 @@ export class SceneManager {
     this.camera.lookAt(0, -0.14, 0);
   }
 
-  private computeTargetOpticalOffset(w: number, h: number): void {
-    if (w > 900 && !this.leftPanelCollapsed) {
-      this.targetOffsetX = -172;
-      this.targetOffsetY = 24;
-    } else if (w > 900) {
-      this.targetOffsetX = 0;
-      this.targetOffsetY = 22;
-    } else {
-      this.targetOffsetX = 0;
-      this.targetOffsetY = 0;
-    }
-    void h;
+  private recomputeOpticalOffset(): void {
+    const w = this.viewportW;
+    const h = this.viewportH;
+    const openRight = w;
+    const openBottom = Math.max(this.stageTopInset + 140, h - this.stageBottomInset);
+
+    const stageCenterX = (this.stageLeftInset + openRight) * 0.5;
+    const stageCenterY = (this.stageTopInset + openBottom) * 0.5;
+
+    this.targetOffsetX = w * 0.5 - stageCenterX;
+    this.targetOffsetY = h * 0.5 - stageCenterY;
   }
 
   private applyOpticalOffsetNow(): void {
@@ -326,10 +361,15 @@ export class SceneManager {
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
     if (w <= 0 || h <= 0) return;
+    const nowPortrait = w / h < 0.9;
     this.viewportW = w;
     this.viewportH = h;
+    if (nowPortrait !== this.wasPortrait) {
+      this.wasPortrait = nowPortrait;
+      this.targetSph.radius = this.getDefaultRadius(w, h);
+    }
     this.camera.aspect = w / h;
-    this.computeTargetOpticalOffset(w, h);
+    this.recomputeOpticalOffset();
     this.applyOpticalOffsetNow();
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -352,6 +392,12 @@ export class SceneManager {
       const offDamp = Math.min(1, dtSeconds * 11);
       this.currentOffsetX += (this.targetOffsetX - this.currentOffsetX) * offDamp;
       this.currentOffsetY += (this.targetOffsetY - this.currentOffsetY) * offDamp;
+      if (Math.abs(this.currentOffsetX - this.targetOffsetX) <= 0.25) {
+        this.currentOffsetX = this.targetOffsetX;
+      }
+      if (Math.abs(this.currentOffsetY - this.targetOffsetY) <= 0.25) {
+        this.currentOffsetY = this.targetOffsetY;
+      }
       this.applyOpticalOffsetNow();
     }
 
